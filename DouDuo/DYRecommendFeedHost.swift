@@ -164,6 +164,46 @@ extension DYRecommendFeedHost {
         } else if let i = currentIndex {
             DYFeedGallery.shared.weave(into: feed, current: i)
             preloader.update(feed.items, current: i)
+            finishWaiting()
+        }
+    }
+
+    /// 在最后一条上往下划：以前只弹回来，看着像划不动。提示正在找，马上催一轮，找到就替用户划过去
+    func reachedEnd(_ id: String) {
+        guard initialized, !refreshing, !feed.offlinePlayback, tab == .recommend, currentID == id,
+              let i = currentIndex, i == feed.items.count - 1 else { return }
+        DYLiveModel.log("DDWAITNEXT at=\(id.suffix(6)) loading=\(feed.loading) pool=\(feed.pool.count)")
+        feed.awaitingAfter = id
+        feed.awaitingUntil = Date().addingTimeInterval(40)
+        feed.showFindingToast()
+        guard !feed.loading else { return }
+        lastFeedPull = Date()
+        Task {
+            let added = await feed.loadMore(bridge)
+            // 这一轮没找到：说一声，不让提示一直挂着；定时补货还在继续，40 秒内找到照样替他划
+            guard added == 0, feed.awaitingAfter == id, currentID == id else { return }
+            showToast(feed.strict ? "暂时没找到符合条件的，还在继续找" : "暂时没有更多了，还在继续加载")
+        }
+    }
+
+    private func finishWaiting() {
+        guard let id = feed.awaitingAfter else { return }
+        guard currentID == id, Date() < feed.awaitingUntil else { feed.awaitingAfter = nil; feed.endFindingToast(); return }
+        guard let i = currentIndex, i + 1 < feed.items.count else { return }
+        feed.awaitingAfter = nil
+        Task {
+            // 等分页器把新的一页排好再划
+            try? await Task.sleep(for: .milliseconds(200))
+            feed.endFindingToast()
+            // 不看 userScrolling：在最后一条上弹回来后它不一定清掉。手指真在拖时分页代理会拒绝，隔一会儿再试
+            for _ in 0..<5 {
+                guard currentID == id, let j = currentIndex, j + 1 < feed.items.count else { return }
+                if DYPagerAdvance.request(from: id, to: feed.items[j + 1].id) {
+                    DYLiveModel.log("DDWAITNEXT found → \(feed.items[j + 1].id.suffix(6))")
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(300))
+            }
         }
     }
 
@@ -446,7 +486,7 @@ extension DYRecommendFeedHost {
         lastFeedPull = Date()
         Task {
             let added = await feed.loadMore(bridge, background: true)
-            feed.noteTopUp(added: added)
+            feed.noteTopUp(added: added, left: left + added)
             DYLiveModel.log("DDTOPUP left=\(left) added=\(added) target=\(feed.upcomingTarget)")
             // 播放器预热由 feedGrew 接上，这里只补整条缓存
             guard added > 0, !feed.offlinePlayback, let j = currentIndex else { return }

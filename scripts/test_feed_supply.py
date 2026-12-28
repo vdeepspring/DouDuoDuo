@@ -36,9 +36,14 @@ harness = r"""
 @MainActor final class DouyinBridge {
     var calls = 0
     var pages: [[DYAweme]] = []
+    var running = 0, peak = 0
+    var failNext = 0
     var beforeResponse: (() -> Void)?
     func fetchFeed() async throws -> (items: [DYAweme], hasMore: Bool) {
-        calls += 1
+        calls += 1; running += 1; peak = max(peak, running)
+        defer { running -= 1 }
+        await Task.yield()
+        if failNext > 0 { failNext -= 1; throw URLError(.badServerResponse) }
         beforeResponse?()
         return (pages.isEmpty ? [] : pages.removeFirst(), true)
     }
@@ -102,22 +107,54 @@ __SKIP__
         check(m.nextRefill == t, "到尾补到视频后清除退避")
         // 后台补货
         defaults.set(true, forKey: "douyin_portrait_only_v1")
-        check(m.upcomingTarget == 20, "只放竖屏多备")
+        check(m.upcomingTarget == 30 && m.strict, "筛得严时多囤")
         let bridge = DouyinBridge(); var shortage = 0
         m.items = [item("p")]; m.pool = []; m.onPortraitShortage = { shortage += 1 }
         bridge.pages = (0..<30).map { [item("w\($0)", tall: false)] }
         let none = await m.loadMore(bridge, background: true)
-        check(none == 0 && bridge.calls == 3 && shortage == 0, "后台最多翻 3 页、不弹提示")
+        check(none == 0 && bridge.calls == 6 && bridge.peak == 2 && shortage == 0, "筛得严时后台翻 3 轮、每轮同时两页、不弹提示")
         _ = await m.loadMore(bridge)
-        check(bridge.calls == 19 && shortage == 1, "划动触发的照旧最多 16 页、有提示")
+        check(bridge.calls == 22 && shortage == 1, "划动触发的照旧最多 16 页、有提示")
         bridge.pages = [[item("t1"), item("t2")]]
         let two = await m.loadMore(bridge, background: true)
         check(two == 2 && m.items.map(\.id) == ["p", "t1", "t2"], "补到几条报几条")
+        // 出错退回一次一页，另一页照用
+        let shaky = DouyinBridge(); let s = DYFeedModel(defaults: defaults)
+        s.items = [item("s0")]; shaky.failNext = 1; shaky.pages = [[item("s1")]] + (0..<20).map { [item("sw\($0)", tall: false)] }
+        let kept = await s.loadMore(shaky, background: true)
+        check(kept == 1 && s.cautiousUntil > Date(), "两页里一页失败：用成功的那页，并开始收着要")
+        shaky.peak = 0; await s.loadMore(shaky, background: true)
+        check(shaky.peak == 1, "收着的时候一次只要一页")
+        // 整页被筛掉不算没内容
+        let sparse = DouyinBridge(); let f = DYFeedModel(defaults: defaults)
+        f.items = [item("f0")]; sparse.pages = (0..<9).map { [item("fw\($0)", tall: false)] } + [[item("f1")]]
+        let foundLate = await f.loadMore(sparse)
+        check(foundLate == 1, "连着九页都被筛掉也接着找")
+        // 够十条就放慢
+        var short: [Double] = []
+        for _ in 0..<4 { f.noteTopUp(added: 0, now: t); short.append(f.nextTopUp.timeIntervalSince(t)) }
+        check(short == [4, 8, 16, 20], "筛得严时空手一轮等得短些 \(short)")
+        f.noteTopUp(added: 1, left: 4, now: t); check(f.nextTopUp == t, "存货少时接着要")
+        f.noteTopUp(added: 1, left: 12, now: t); check(f.nextTopUp.timeIntervalSince(t) == 8, "存货够十条就隔 8 秒")
+        // 存货留到下次
+        func lasting(_ id: String) -> DYAweme {
+            DYAweme(id: id, desc: "", width: 1080, height: 1920, duration: 30, play: "https://www.douyin.com/aweme/v1/play/?video_id=" + id,
+                cover: nil, images: [], author: .init(name: "测试", avatar: nil, secUid: nil, uid: nil),
+                stats: .init(digg: 0, comment: 0, collect: 0, share: 0), music: "", userDigged: nil, isCollect: nil, hashtagNames: nil)
+        }
+        f.items = [lasting("k0"), lasting("k1"), item("cdn")]; f.pool = [lasting("k2")]
+        let stock = f.stock(after: 0, account: "A", now: t)!
+        check(stock.items.map(\.id) == ["k1", "k2"], "只存没看到的、地址不会很快过期的")
+        func reopen(_ account: String, _ after: Double) -> [String] {
+            let n = DYFeedModel(defaults: defaults); n.restock(stock, account: account, now: t.addingTimeInterval(after)); return n.pool.map(\.id)
+        }
+        check(reopen("A", 3600) == ["k1", "k2"], "下次打开接着用")
+        check(reopen("B", 3600).isEmpty && reopen("A", 90000).isEmpty, "换了账号或过了一天就不用")
         // 空页不能锁住已经有视频的列表；再次调用必须能真的取到下一页。
         let refill = DouyinBridge()
         m.items = [item("a")]; m.pool = []; m.handoffCurrentID = "a"
         let empty = await m.loadMore(refill)
-        check(empty == 0 && refill.calls == 3 && !m.loading, "连续空页只试三次并释放加载锁")
+        check(empty == 0 && refill.calls == 4 && !m.loading, "连续空页两轮就停并释放加载锁")
         refill.pages = [[item("a"), item("b"), item("b")]]
         let continued = await m.loadMore(refill, background: true)
         check(continued == 1 && m.items.map(\.id) == ["a","b"], "空页后自动恢复，并在同一页内去重")
@@ -141,6 +178,7 @@ __SKIP__
             await m.loadMore(long, background: true)
             if long.pages.isEmpty { break }
         }
+        m.fill(50)   // 最后一轮两页一起到，多出来的还在候选池
         check(m.items.map(\.id) == (0..<240).map { "v\($0)" } && m.pool.isEmpty,
               "连续 240 条，10 轮空页后均恢复，顺序不乱且不重复")
         // 图文过半的页：限量、去单图

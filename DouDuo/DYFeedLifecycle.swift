@@ -163,6 +163,7 @@ struct DYFeedLifecycle<Host: DYRecommendFeedHost>: ViewModifier {
             host.saveSession()
         }
         .onChange(of: host.currentID) { old, new in
+            if feed.awaitingAfter != nil, new != feed.awaitingAfter { feed.awaitingAfter = nil; feed.endFindingToast() }
             // ⚠️ 宽屏（Duo 内屏）首次布局时 ScrollView 会把 scrollPosition 回写成 nil → 没有「当前条」→ 全部不播、上滑也不认。
             // 列表非空时把 nil 顶回上一个；刷新 / 重载会先清空列表再置 nil，不受影响。
             if new == nil, let old, feed.items.contains(where: { $0.id == old }) { host.currentID = old; return }
@@ -192,6 +193,10 @@ struct DYFeedLifecycle<Host: DYRecommendFeedHost>: ViewModifier {
         .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in host.refillIfStuck(reason: "timer"); host.topUp(); host.topUpGalleries() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
             host.saveSession()
+            if let i = host.currentIndex { feed.saveStock(after: i) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: DYPagingDelegate.reachedEnd)) { note in
+            if let id = note.object as? String { host.reachedEnd(id) }
         }
         .onReceive(Timer.publish(every: 30, on: .main, in: .common).autoconnect()) { _ in
             let threads = DYThreadGuard.sample()

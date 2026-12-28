@@ -214,7 +214,27 @@ extension DYFeedModel {
             DYLiveModel.log("DDCACHE 启动从缓存起播 n=\(items.count)/\(cached.count)")
         }
         seedPool(cached)
+        if let data = try? Data(contentsOf: Self.stockURL), let stock = try? JSONDecoder().decode(Stock.self, from: data) {
+            let n = restock(stock, account: Self.stockAccount)
+            DYLiveModel.log("DDSTOCK 用上次的存货 n=\(n)/\(stock.items.count)")
+            // 没有已下好的可以秒开：存货顶上，不用等联网
+            if items.isEmpty, n > 0, fill(6) > 0 { markAccountState(items); result = (items.first?.id, [:]) }
+        }
         return result
+    }
+
+    private static var stockURL: URL { .applicationSupportDirectory.appending(path: "feed-stock.json") }
+    private static var stockAccount: String { UserDefaults.standard.string(forKey: "douduo_account_current_v1") ?? "" }
+    private static let stockQueue = DispatchQueue(label: "douduo.feed.stock", qos: .utility)
+
+    /// 切到后台时存一次。不筛了、换账号后，旧存货下次打开时自己作废
+    func saveStock(after index: Int) {
+        guard let stock = stock(after: index, account: Self.stockAccount) else { return }
+        Self.stockQueue.async {
+            guard let data = try? JSONEncoder().encode(stock) else { return }
+            try? data.write(to: Self.stockURL, options: .atomic)
+        }
+        DYLiveModel.log("DDSTOCK 存下 n=\(stock.items.count)")
     }
 
     private func markAccountState(_ list: [DYAweme]) {
@@ -236,6 +256,13 @@ extension DYFeedModel {
     /// 刷新推荐期间常亮的提示：不自动消失，由刷新结果（已刷新 / 没有新推荐 / 失败）替换，或刷新结束时收起。
     func showRefreshingToast() {
         if toast != Self.refreshingToast { toast = Self.refreshingToast }
+    }
+    /// 划到底、还在找下一条时常亮
+    static let findingToast = "正在找下一条符合条件的视频…"
+    static let loadingToast = "正在加载下一条…"
+    func showFindingToast() { toast = strict ? Self.findingToast : Self.loadingToast }
+    func endFindingToast() {
+        if toast == Self.findingToast || toast == Self.loadingToast { toast = nil }
     }
     /// 刷新结束还停在「正在刷新」（被取消、请求出错）时收起；已换成结果提示的不动。
     func endRefreshingToast() {

@@ -164,7 +164,8 @@ let preferences = UserDefaults(suiteName: suiteName)!
 }
 enum DYLiveModel { static func log(_ text: String) {} }
 // Explicit in-memory policy fixtures, not captured or synthesized platform responses.
-struct DYAweme { var play: String? = nil;
+@MainActor final class DouyinBridge { func fetchFeed() async throws -> (items: [DYAweme], hasMore: Bool) { ([], true) } }
+struct DYAweme: Codable { var play: String? = nil;
     let id: String
     var desc: String = ""
     var hashtagNames: [String]? = nil
@@ -173,7 +174,7 @@ struct DYAweme { var play: String? = nil;
     var duration: Double = 60
     var live: Int? = nil  // 推荐直播条目（只用来判空，见 withoutDisabledLive）
     var isAd: Bool? = nil  // 推荐广告标记（withoutDisabledLive 按「推荐里显示广告」过滤）
-    struct Stats { var digg = 0 }
+    struct Stats: Codable { var digg = 0 }
     var stats = Stats()  // 图文按点赞数筛（galleryWanted）
 }
 '''

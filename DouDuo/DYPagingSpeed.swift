@@ -300,6 +300,8 @@ final class DYPagingDelegate: NSObject, UIScrollViewDelegate {
     static let earlyStart: TimeInterval = 0
     static let prestartLead: TimeInterval = 0.15
     static let prestart = Notification.Name("dd.pager.prestart")
+    /// 已经在最后一条上还往下划（object = 这一条的 id）
+    static let reachedEnd = Notification.Name("dd.pager.reachedEnd")
     private var prestarted = false
     private var earlyFired = false
     private var writing = false
@@ -424,6 +426,9 @@ final class DYPagingDelegate: NSObject, UIScrollViewDelegate {
                                step, dragged, h, v, velocity.y, recent.map { String(format: "%.2f", $0) } ?? "-"))
         targetContentOffset.pointee.y = CGFloat(index) * h - top
         guard items.indices.contains(index) else { return }
+        if isFeed, curIndex0 == items.count - 1, step > 0 || scrollView.panGestureRecognizer.translation(in: scrollView).y < -80 {
+            NotificationCenter.default.post(name: Self.reachedEnd, object: items[curIndex0])
+        }
         // 只拦「往前翻」；往回翻是看过的，直接放行
         let curIndex = baseIndex ?? index
         if isFeed, index > curIndex, !DYReadiness.isReady(items[index]) {

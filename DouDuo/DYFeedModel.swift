@@ -18,6 +18,10 @@ final class DYFeedModel: ObservableObject {
     @Published var automaticOfflineIDs: [String] = []
     var failedRecommendationIDs: Set<String> = []
     var finishedOfflineID: String?
+    /// 在这一条上往下划、后面还没有：找到就自动划过去
+    var awaitingAfter: String?
+    /// 过了这个时候才找到就不自动划了：人多半已经在看这一条
+    var awaitingUntil = Date.distantPast
     var onlineContinuationID: String?
     var onlineRecoveryTask: Task<Void, Never>?
     var recoveringOnlineEpoch: Int?
@@ -148,6 +152,33 @@ final class DYFeedModel: ObservableObject {
         resetTopUp()
     }
 
+    // MARK: 存货
+
+    /// 没看到的存货留到下次打开先用。只在筛得严时存：不筛的话现要一页就够
+    struct Stock: Codable { var savedAt: Date, account: String, items: [DYAweme] }
+    static let stockLife: TimeInterval = 24 * 3600
+
+    /// 只留播放地址不会很快过期的：`/aweme/v1/play/` 放了四天还能播，直连 CDN 的几小时就 403，拿来起播会一直干等
+    func stock(after index: Int, account: String, now: Date = Date()) -> Stock? {
+        guard strict, !offlinePlayback else { return nil }
+        let upcoming = Array(items.dropFirst(index + 1)) + pool
+        let lasting = allowedRecommendations(upcoming).filter {
+            $0.live == nil && $0.images.isEmpty && $0.isAd != true && $0.play?.contains("/aweme/v1/play/") == true
+        }
+        return Stock(savedAt: now, account: account, items: Array(lasting.prefix(Self.poolCap)))
+    }
+
+    /// 排在现有候选后面：启动仍先放已经下好的那几条
+    @discardableResult
+    func restock(_ stock: Stock, account: String, now: Date = Date()) -> Int {
+        let age = now.timeIntervalSince(stock.savedAt)
+        guard strict, stock.account == account, age >= 0, age < Self.stockLife else { return 0 }
+        let have = Set(items.map(\.id)).union(pool.map(\.id))
+        let usable = unseen(allowedRecommendations(stock.items)).filter { !have.contains($0.id) }
+        pool += usable
+        return usable.count
+    }
+
     /// 启动时把本地已缓存、没看过、又不在列表里的放到候选池最前（秒开）
     func seedPool(_ cached: [DYAweme]) {
         let have = Set(items.map(\.id)).union(pool.map(\.id))
@@ -169,14 +200,49 @@ final class DYFeedModel: ObservableObject {
         }
     }
 
-    /// 只放竖屏时约四五条才有一条能用，补得慢：多备一些，快划才不断货
-    var upcomingTarget: Int { portraitOnlyActive ? 20 : 10 }
+    /// 筛得严：只刷短视频、只放竖屏 / 横屏。实测一页六条里常常只有零到一条能放（2026-12）
+    var strict: Bool { portraitOnlyActive || defaults.integer(forKey: "douyin_short_only_v1") > 0 }
+    /// 筛得严时补得慢：趁看视频时多囤，快划才不断货
+    var upcomingTarget: Int { strict ? 30 : 10 }
+    /// 出过错（安全验证、网络断）：这之前一次只要一页，不催
+    private(set) var cautiousUntil = Date.distantPast
+    private func pagesAtOnce(_ now: Date = Date()) -> Int { strict && now >= cautiousUntil ? 2 : 1 }
+
+    /// 要一页，或者同时要两页。两页里有一页成了就用那一页；出错后十分钟内退回一次一页
+    private func fetchPages(_ bridge: DouyinBridge, _ n: Int) async throws -> [[DYAweme]] {
+        guard n > 1 else {
+            do { return [try await bridge.fetchFeed().items] }
+            catch { if !(error is CancellationError) { cautiousUntil = Date().addingTimeInterval(600) }; throw error }
+        }
+        @Sendable func one() async -> Result<[DYAweme], Error> {
+            do { return .success(try await bridge.fetchFeed().items) } catch { return .failure(error) }
+        }
+        async let a = one()
+        async let b = one()
+        var pages: [[DYAweme]] = [], failure: Error?
+        for r in [await a, await b] {
+            switch r {
+            case .success(let page): pages.append(page)
+            case .failure(let error): failure = error
+            }
+        }
+        if let failure {
+            if !(failure is CancellationError) {
+                cautiousUntil = Date().addingTimeInterval(600)
+                DYLiveModel.log("DDSUPPLY 出错，十分钟内一次只要一页：\(failure.localizedDescription)")
+            }
+            if pages.isEmpty { throw failure }
+        }
+        return pages
+    }
     /// 后台补货的刹车：连着没收获就越等越久（10、20、40、60 秒），有收获立刻恢复
     private var emptyTopUps = 0
     private(set) var nextTopUp = Date.distantPast
-    func noteTopUp(added: Int, now: Date = Date()) {
+    /// 筛得严时一轮没收获很平常，等得短些（4、8、16、20 秒）；
+    /// 后面已经有十条以上就不急，隔 8 秒再要一轮
+    func noteTopUp(added: Int, left: Int = 0, now: Date = Date()) {
         emptyTopUps = added > 0 ? 0 : emptyTopUps + 1
-        nextTopUp = added > 0 ? now : now.addingTimeInterval(min(60, 10 * pow(2, Double(min(emptyTopUps, 4) - 1))))
+        nextTopUp = added > 0 ? now.addingTimeInterval(left >= 10 ? 8 : 0) : now.addingTimeInterval(min(strict ? 20 : 60, (strict ? 4 : 10) * pow(2, Double(min(emptyTopUps, 4) - 1))))
     }
 
     // 划到末尾比后台补货更急。定时重试也要退避，避免空页或断网时不停请求。
@@ -225,27 +291,31 @@ final class DYFeedModel: ObservableObject {
         }
         do {
             var pages = 0
-            // 推荐接口竖屏只占一小部分：只放竖屏时多翻几页
-            let pageLimit = background ? 3 : portraitOnlyActive ? 16 : 8
+            // 筛得严时多翻几页
+            let atOnce = pagesAtOnce()
+            let pageLimit = background ? 3 * atOnce : strict ? 16 : 8
             // 推荐流没有永久尾页。空页或 has_more=0 只影响本轮，定时器仍然可以续拉。
             var emptyPages = 0
             while added < enough && pages < pageLimit {
                 try Task.checkCancellation()
-                let page = try await bridge.fetchFeed().items
+                let batch = try await fetchPages(bridge, min(pagesAtOnce(), pageLimit - pages))
                 guard !Task.isCancelled, !offlinePlayback, epoch == offlineEpoch else { return added }
-                pages += 1
-                var seen = Set(items.map(\.id)).union(pool.map(\.id)).union(previous)
-                let fresh = unseen(allowedRecommendations(page)).filter { a in
-                    !a.id.isEmpty && (a.images.isEmpty ? a.play != nil || a.live != nil : Self.galleryWanted(a)) && seen.insert(a.id).inserted
+                for page in batch {
+                    pages += 1
+                    var seen = Set(items.map(\.id)).union(pool.map(\.id)).union(previous)
+                    let fresh = unseen(allowedRecommendations(page)).filter { a in
+                        !a.id.isEmpty && (a.images.isEmpty ? a.play != nil || a.live != nil : Self.galleryWanted(a)) && seen.insert(a.id).inserted
+                    }
+                    // 筛得严时整页被筛掉很正常，不能当成「没内容了」就停手，真空页才算
+                    emptyPages = page.isEmpty || (!strict && !items.isEmpty && fresh.isEmpty) ? emptyPages + 1 : 0
+                    // 账号里已点赞/已收藏的，进页面就是选中态
+                    for a in fresh {
+                        if a.userDigged == 1 { liked.insert(a.id) }
+                        if a.isCollect == 1 { collected.insert(a.id) }
+                    }
+                    pool.append(contentsOf: fresh)
+                    added += fill(want - added)
                 }
-                emptyPages = page.isEmpty || (!items.isEmpty && fresh.isEmpty) ? emptyPages + 1 : 0
-                // 账号里已点赞/已收藏的，进页面就是选中态
-                for a in fresh {
-                    if a.userDigged == 1 { liked.insert(a.id) }
-                    if a.isCollect == 1 { collected.insert(a.id) }
-                }
-                pool.append(contentsOf: fresh)
-                added += fill(want - added)
                 if emptyPages >= 3 { break }
             }
             if added == 0, !background, portraitOnlyActive, !items.isEmpty { onPortraitShortage?() }
