@@ -83,6 +83,10 @@ __SKIP__
         check(m.items.map(\.id) == ["0", "1", "3", "4"] && m.pool.map(\.id) == ["6", "7"], "看过的和别人的不动")
         check(m.dropUpcoming(sameAuthorAs: item("z", uid: "0"), after: 0).isEmpty && m.dropUpcoming(sameAuthorAs: item("z"), after: 0).isEmpty, "作者信息缺失时不误删")
         check(m.dropUpcoming(sameAuthorAs: m.items[3], after: 3).isEmpty, "最后一条不越界")
+        let game = DYAweme(id: "game", desc: "", width: 1080, height: 1920, duration: 0, play: "https://lf3-static.bytednsdoc.com/obj/x.mp3",
+            cover: nil, images: [], author: .init(name: "测试", avatar: nil, secUid: nil, uid: nil),
+            stats: .init(digg: 0, comment: 0, collect: 0, share: 0), music: "", userDigged: nil, isCollect: nil, hashtagNames: nil)
+        check(m.allowedRecommendations([game, item("ok")]).map(\.id) == ["ok"], "小游戏推广卡没有视频，不进推荐")
         // 退避
         let t = Date(timeIntervalSince1970: 1000)
         var waits: [Double] = []

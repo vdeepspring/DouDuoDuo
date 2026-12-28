@@ -59,7 +59,11 @@ final class DYFeedModel: ObservableObject {
         let ads = defaults.object(forKey: "douyin_feed_ads_v1") as? Bool ?? true
         // 「只刷短视频」（同 DYFeedExtras.shortOnlyKey）：0 = 关；否则只留时长不超过这么多秒的视频
         let shortMax = defaults.integer(forKey: "douyin_short_only_v1")
-        return items.filter { (live || $0.live == nil) && (ads || $0.isAd != true) && (shortMax <= 0 || Self.isShortVideo($0, maxSeconds: shortMax)) }
+        return items.filter { !Self.isMiniGameCard($0) && (live || $0.live == nil) && (ads || $0.isAd != true) && (shortMax <= 0 || Self.isShortVideo($0, maxSeconds: shortMax)) }
+    }
+    /// 小游戏推广卡（多带 #抖音小站）：给的「播放地址」是静态资源站上的一段音频，当视频放只有一片糊的封面，还要白等几秒
+    static func isMiniGameCard(_ a: DYAweme) -> Bool {
+        a.live == nil && a.images.isEmpty && a.play.flatMap { URL(string: $0)?.host }?.hasSuffix("bytednsdoc.com") == true
     }
     /// 图文、直播间没有时长，照常保留
     static func isShortVideo(_ a: DYAweme, maxSeconds: Int) -> Bool {

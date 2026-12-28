@@ -164,7 +164,7 @@ let preferences = UserDefaults(suiteName: suiteName)!
 }
 enum DYLiveModel { static func log(_ text: String) {} }
 // Explicit in-memory policy fixtures, not captured or synthesized platform responses.
-struct DYAweme {
+struct DYAweme { var play: String? = nil;
     let id: String
     var desc: String = ""
     var hashtagNames: [String]? = nil
