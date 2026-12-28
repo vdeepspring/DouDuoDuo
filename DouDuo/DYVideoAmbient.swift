@@ -9,7 +9,8 @@ import UIKit
 // 2. 跟着视频的帧走：按下一帧的上屏时刻提前几毫秒算好，跟画面同一次合成，不慢半拍也不多合成一遍；
 // 3. 每秒最多 30 次，画面变化小降到 15 次，一有大变化马上回来。平滑在这里做，不用系统动画（动画会让整屏一直重合成）；
 // 4. 镜像、压暗、接缝渐变算进同一张小图，模糊只算留边那几条；屏幕上只有那几条图层，不挂遮罩；
-// 5. 暂停、滑走、画面铺满、画面没变时不算；微热减半，发热或低电量模式停掉，退回封面。
+// 5. 还没划到的那条，首帧一解码好就先算好留边（只算这一帧），划进来时画面和光是同一帧，不从封面跳过去；
+// 6. 暂停、滑走、画面铺满、画面没变时不算；微热减半，发热或低电量模式停掉，退回封面。
 
 /// 整页小图里每个像素从画面哪一点取色、压多暗、透多少。只跟尺寸有关，尺寸不变就不重算
 struct DYAmbientMap {
@@ -158,6 +159,11 @@ final class DYAmbientEngine: @unchecked Sendable {
     private var stride = 1.0
     /// 算一次图要多久：提前这么久动手，正好赶上那一帧上屏
     private var cost = 0.002
+    /// 从封面换到真实画面：到这个时刻之前慢慢过去，不硬切
+    private var easeUntil: CFTimeInterval = 0
+    /// 屏幕外等首帧的批次号，换了播放器或开播就作废
+    private var priming = 0
+    private var primeWaiting = false
     /// 画面连着多少次变化都很小
     private var calm = 0
     /// map.follow 换算成这一步该走多少，步长（毫秒）变了才重算
@@ -202,7 +208,11 @@ final class DYAmbientEngine: @unchecked Sendable {
         let out = item.flatMap { outputs.object(forKey: $0) }
         guard out !== using else { return }
         using = out
-        queue.async { [self] in output = out; lastPTS = -1; frameLength = 1.0 / 30; stride = 1; calm = 0; retime() }
+        queue.async { [self] in
+            output = out; lastPTS = -1; frameLength = 1.0 / 30; stride = 1; calm = 0
+            priming += 1; primeWaiting = false
+            retime()
+        }
     }
 
     /// 播放器要还给预热池或拆掉
@@ -212,7 +222,7 @@ final class DYAmbientEngine: @unchecked Sendable {
         }
         outputs.removeAllObjects()
         using = nil
-        queue.async { [self] in output = nil; hasFrame = false }
+        queue.async { [self] in output = nil; hasFrame = false; priming += 1; primeWaiting = false }
     }
 
     @MainActor func place(page: CGSize, video: CGRect) {
@@ -305,6 +315,34 @@ final class DYAmbientEngine: @unchecked Sendable {
         if jump { shown = target; settled = true; publish(map) } else { settled = false }
     }
 
+    private var powerAllows: Bool {
+        let info = ProcessInfo.processInfo
+        return !info.isLowPowerModeEnabled && info.thermalState.rawValue <= ProcessInfo.ThermalState.fair.rawValue
+    }
+
+    /// 还没划到的这条：等它停着的那一帧解码好，取来算好留边。
+    /// 取到以后再看一小会儿：续播的会先出片头、再跳到上次的位置
+    private func prime() {
+        guard !primeWaiting, !wanted, !hasFrame, output != nil, map != nil, powerAllows else { return }
+        priming += 1; primeWaiting = true
+        peek(priming, tries: 0, found: 0)
+    }
+
+    private func peek(_ token: Int, tries: Int, found: Int) {
+        guard token == priming else { return }
+        guard !wanted, let output, let map, tries < 60, found < 8 else { primeWaiting = false; return }
+        let t = output.itemTime(forHostTime: CACurrentMediaTime())
+        var got = found > 0 ? found + 1 : 0
+        if t.isNumeric, output.hasNewPixelBuffer(forItemTime: t), let pb = output.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: nil) {
+            take(pb, map: map)
+            shown = target; settled = true
+            publish(map)
+            got = max(1, got)
+        }
+        // 前一秒勤一点，之后放慢；数据一直没到就不等了，划到时从封面柔和过去
+        queue.asyncAfter(deadline: .now() + (tries < 25 ? 0.04 : 0.25)) { [weak self] in self?.peek(token, tries: tries + 1, found: got) }
+    }
+
     private var allowedRate: Double {
         let info = ProcessInfo.processInfo
         guard wanted, map != nil, output != nil, !info.isLowPowerModeEnabled else { return 0 }
@@ -316,6 +354,7 @@ final class DYAmbientEngine: @unchecked Sendable {
     }
 
     private func retime() {
+        prime()
         // 不再取帧了，但上一次还没过渡完：走完再停
         let on = map != nil && (allowedRate > 0 || !settled)
         guard on != ticking else { return }
@@ -428,6 +467,7 @@ final class DYAmbientEngine: @unchecked Sendable {
             }
         }
         small.withUnsafeBytes { aim($0.baseAddress!, width: w, height: h, rowBytes: w * 4, map: map) }
+        if !hasFrame, !shown.isEmpty { easeUntil = CACurrentMediaTime() + 0.25 }
         hasFrame = true
         settled = false
     }
@@ -500,10 +540,12 @@ final class DYAmbientEngine: @unchecked Sendable {
             }
             // 看不出差别就不换图，屏幕不用重画
             guard peak > 1 else { return }
+            // 剩多少时间就走掉相应的一份，到点正好走完
+            let left = easeUntil - time, ease = left > 0 ? Float(min(1, past / max(past, left))) : 0
             let cut = !drifts && sum / Float(max(1, live.count * 3)) > 24
             pace.withUnsafeBufferPointer { pace in
                 for at in live {
-                    let i = Int(at), k = cut ? 1 : pace[i]
+                    let i = Int(at), k = ease > 0 ? ease : cut ? 1 : pace[i]
                     for c in i * 3..<i * 3 + 3 { now[c] += (to[c] - now[c]) * k }
                 }
             }
