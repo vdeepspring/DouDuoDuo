@@ -22,7 +22,7 @@ final class DYFeedGallery {
     /// 最近问过的起点的作者：换着人问
     private var recentSeedAuthors: [String] = []
     /// 看完的视频（划走的不算），新的在后
-    private var finished: [String] = []
+    private(set) var finished: [String] = []
     private var emptyRounds = 0
     private(set) var nextRound = Date.distantPast
     private(set) var fetching = false

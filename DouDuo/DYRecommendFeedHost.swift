@@ -124,6 +124,7 @@ extension DYRecommendFeedHost {
         guard let i = feed.items.firstIndex(where: { $0.id == id }) else { return }
         // 同一作者排在后面的也不要了；缓存一起清，免得下次启动又从本地缓存冒出来
         let dropped = feed.dropUpcoming(sameAuthorAs: feed.items[i], after: i)
+        DYFeedRelated.shared.drop(sameAuthorAs: feed.items[i])
         if !dropped.isEmpty { DYLiveModel.log("DDDISLIKE drop same author n=\(dropped.count)") }
         let next = i + 1 < feed.items.count ? feed.items[i + 1].id : (i > 0 ? feed.items[i - 1].id : nil)
         scrollEndTask?.cancel(); userScrolling = false
@@ -162,6 +163,7 @@ extension DYRecommendFeedHost {
             currentID = first.id   // 两个推荐页的 onChange(currentID) 会接着调 focusCurrent
             scrollID = first.id
         } else if let i = currentIndex {
+            DYFeedRelated.shared.weave(into: feed, current: i)
             DYFeedGallery.shared.weave(into: feed, current: i)
             preloader.update(feed.items, current: i)
             finishWaiting()
@@ -500,11 +502,28 @@ extension DYRecommendFeedHost {
         if ProcessInfo.processInfo.environment["DOUDUO_HASHTAG_FIXTURE"] == "1" { return }
         #endif
         guard initialized, !refreshing, !feed.offlinePlayback, tab == .recommend,
-              DDPlayback.shared.appIsActive, !DDPlayback.shared.coverHold, let i = currentIndex else { return }
+              DDPlayback.shared.appIsActive, !DDPlayback.shared.coverHold, !DYFeedRelated.shared.fetching, let i = currentIndex else { return }
         Task {
             await DYFeedGallery.shared.topUp(bridge, feed: feed, current: i)
             guard !refreshing, let j = currentIndex else { return }
             DYFeedGallery.shared.weave(into: feed, current: j)
+        }
+    }
+
+    /// 筛得严又快没存货时，用相似推荐补短视频（见 DYFeedRelated）。第一条都还没有时也补
+    func topUpRelated() {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["DOUDUO_HASHTAG_FIXTURE"] == "1" { return }
+        #endif
+        guard initialized, !refreshing, !feed.offlinePlayback, tab == .recommend, feed.strict,
+              DDPlayback.shared.appIsActive, !DDPlayback.shared.coverHold else { return }
+        // 推荐那边刚遇到安全验证：别再添请求
+        if let c = DYNative.lastReadCaptcha, Date().timeIntervalSince(c.at) < 1800 { return }
+        let i = currentIndex ?? -1
+        Task {
+            await DYFeedRelated.shared.topUp(bridge, feed: feed, current: i, gallery: DYFeedGallery.shared)
+            guard !refreshing, tab == .recommend else { return }
+            DYFeedRelated.shared.weave(into: feed, current: currentIndex ?? -1)
         }
     }
 
@@ -613,6 +632,7 @@ extension DYRecommendFeedHost {
 
     func reloadRecommendationsAfterLogin() {
         DYFeedGallery.shared.reset()
+        DYFeedRelated.shared.reset()
         if !feed.offlinePlayback {
             preloader.clear()
             feed.reset()

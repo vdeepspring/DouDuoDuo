@@ -124,13 +124,16 @@ final class DYFeedModel: ObservableObject {
         return since + (since == items.count ? Self.galleryGap / 2 : 0) >= Self.galleryGap
     }
 
+    /// 方向合不合适：只放竖屏 / 只放横屏时用，其余都行
+    func fits(_ a: DYAweme) -> Bool {
+        portraitOnlyActive ? Self.fitsPortrait(a) : landscapeOnlyActive ? !Self.isPortrait(a) : true
+    }
+
     /// 从候选池往列表里排最多 maxN 条，保持推荐原顺序；没轮到的图文留在池里；只放竖屏 / 只放横屏时不合适的留在池里，
     /// 换个方向拿还能用
     @discardableResult
     func fill(_ maxN: Int) -> Int {
         pool = allowedRecommendations(pool)
-        let fits: (DYAweme) -> Bool = portraitOnlyActive ? Self.fitsPortrait
-            : landscapeOnlyActive ? { !Self.isPortrait($0) } : { _ in true }
         var n = 0
         while n < maxN {
             let due = galleryDue
