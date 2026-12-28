@@ -32,13 +32,12 @@ shift
 LOG="$OUT/logs/$mode.log"
 
 sh "$MAIN/scripts/fetch-vlckit.sh" >&2
-[ -d "$MAIN/Vendor/OpenDy/DDOpenDy.xcframework" ] || "$MAIN/scripts/build-opendy.sh"
 
 # 二进制组件只留主仓库一份，别处用链接
 link_vendor() {
   [ "$1" != "$MAIN" ] || return 0
   local p
-  for p in Vendor/VLCKit/VLCKit-all.xcframework Vendor/OpenDy/DDOpenDy.xcframework; do
+  for p in Vendor/VLCKit/VLCKit-all.xcframework; do
     [ -e "$1/$p" ] || ln -s "$MAIN/$p" "$1/$p"
   done
 }

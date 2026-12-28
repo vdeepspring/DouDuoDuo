@@ -137,7 +137,7 @@ final class DYFeedGallery {
         nextRound = now.addingTimeInterval(captcha ? 1800 : 300)
     }
 
-    /// 存货不够就去要一轮，一个一个问，够了就停。推荐自己带来的图文还有剩就不要（App 推荐图文本来就多）。由推荐页的 2 秒定时器触发
+    /// 存货不够就去要一轮，一个一个问，够了就停。推荐自己带来的图文还有剩就不要。由推荐页的 2 秒定时器触发
     func topUp(_ bridge: DouyinBridge, feed: DYFeedModel, current: Int) async {
         guard !fetching, stock.count < Self.stockTarget, Date() >= nextRound,
               !feed.pool.contains(where: { !$0.images.isEmpty }),

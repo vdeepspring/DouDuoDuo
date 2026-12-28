@@ -28,7 +28,7 @@
 - **看直播**：按钮收在侧边，横屏和半折叠有单独的排版
 - **聊私信**：看消息、回消息、把视频转发给朋友，列表里直接显示火花天数
 - **多个账号**：可以添加几个抖音账号，来回切换
-- **实验功能**（默认关闭）：视频补帧、画面超分、App 推荐
+- **实验功能**（默认关闭）：视频补帧、画面超分
 
 每个版本改了什么，见[发行版](https://github.com/vdeepspring/DouDuoDuo/releases)。
 
@@ -43,17 +43,11 @@
 ## 登录和隐私
 
 - 不登录也能看推荐、搜索和直播。
-- 登录在抖音官方网页里完成，登录信息只存在你的手机上。
+- 登录由抖音官方网页完成（App 里的手机号、扫码界面只是替你操作它），登录信息只存在你的手机上。
 - 刷视频、点赞、发消息，都是手机直接和抖音联系，不经过我们的服务器。除此之外，只会到 GitHub 查新版本和更新说明。
 - 没有广告和统计代码。
 
 详见[隐私说明](PRIVACY.md)。
-
-## 关于「App 推荐」
-
-默认用抖音网页版的推荐。想试手机 App 的推荐，可以在「设置 → 实验功能」里打开。
-
-**注意：打开后可能让抖音登录失效，需要重新登录。** 取不到内容时，会自动换回网页推荐。
 
 ## 反馈
 
@@ -68,7 +62,6 @@
 
 ```bash
 scripts/fetch-vlckit.sh
-scripts/build-opendy.sh
 xcodegen generate
 ```
 
@@ -98,7 +91,7 @@ xcodegen generate
 | --- | --- | --- |
 | [douyin-tv](https://github.com/Amor5207/douyin-tv) | 请求签名、登录票据和设备参数 | GPL-3.0 |
 | [douyin-spark](https://github.com/xianyulolo8/douyin-spark) | 私信的消息格式 | MIT |
-| [MyDouyin 和 OpenDy](https://github.com/margbug01/MyDouyin) | 登录页和 App 推荐 | Apache-2.0 |
+| [MyDouyin](https://github.com/margbug01/MyDouyin) | 写操作前的就绪检查 | Apache-2.0 |
 | [VLCKit](https://code.videolan.org/videolan/VLCKit) | 播放直播和部分视频 | LGPL-2.1 |
 
 完整的版权声明见 [NOTICE](NOTICE)。

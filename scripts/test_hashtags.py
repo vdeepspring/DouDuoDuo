@@ -19,10 +19,10 @@ class HashtagTests(unittest.TestCase):
     var calls = 0
     var results: [DYAweme] = []
     var beforeResponse: (() -> Void)?
-    func fetchRecommendations(refresh: Bool, relatedTo id: String?, webOnly: Bool) async throws -> [DYAweme] {
+    func fetchFeed() async throws -> (items: [DYAweme], hasMore: Bool) {
         calls += 1
         beforeResponse?()
-        return results
+        return (results, true)
     }
 }
 enum DYLiveModel { static func log(_ text: String) {} }

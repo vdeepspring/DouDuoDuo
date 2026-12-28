@@ -150,7 +150,6 @@ struct DYDanmakuSettingsScreen: View {
 
 /// 设置 › 实验功能
 struct DYExperimentSettingsScreen: View {
-    @AppStorage(DYOpenDy.preferenceKey) private var appFeed = DYOpenDy.defaultOn
     @AppStorage(DYSmoothMotion.key) private var smoothMotion = false
     @AppStorage(DYVideoUpscale.key) private var upscale = false
     @AppStorage(DYVideoUpscale.fastKey) private var upscaleFast = false
@@ -158,14 +157,6 @@ struct DYExperimentSettingsScreen: View {
 
     var body: some View {
         Form {
-            Section {
-                Toggle("App 推荐（OpenDy）", isOn: $appFeed)
-                    .accessibilityIdentifier("settings.feed.opendy")
-                if appFeed { DYOpenDyLoginRow() }
-            } header: { Text("推荐") } footer: {
-                Text("默认关闭，用网页推荐。打开后可能让抖音登录失效，需要重新登录。OpenDy 会向抖音注册匿名设备，并使用你的抖音登录按账号推荐。没登录时推荐不带账号，取不到时切回网页推荐。")
-            }
-
             Section {
                 Toggle("视频补帧", isOn: $smoothMotion)
                     .disabled(!DYFrameMixer.supported)

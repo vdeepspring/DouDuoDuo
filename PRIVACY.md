@@ -19,12 +19,6 @@
 - 浏览推荐、点赞、收藏、评论、弹幕、观看记录等请求，都是**从你的手机直接发给抖音**，适用抖音自己的隐私政策：https://www.douyin.com/agreements/?id=6773901168964798477
 - 预缓存的视频、浏览进度只保存在本机，可在系统设置里删除 App 清除。
 
-## App 推荐（OpenDy）
-
-- 默认关闭，可在「设置 → 实验功能」打开，打开后可能让抖音登录失效。开启时，手机会直接向抖音的 `log.snssdk.com` 注册由 SDK 生成的匿名设备配置，保存在 App 本机的 `Application Support/OpenDy/device-default-1.json`，供之后的请求使用。
-- 推荐和相关视频通过 `api3-normal-c.amemv.com` 请求。原有视频详情接口不可用时，通过 `aweme.snssdk.com` 补查。推荐会使用你当前抖音登录的 Cookie（含抖音的访客标识 `ttwid`、`odin_tt`、`passport_csrf_token` 和地区标识）和本次推荐会话里的作品 ID，没登录时使用访客身份；相关视频和详情补查始终使用访客身份。登录运行时留在内存里，不写入设备配置文件；本机另存一份登录标识的摘要，用来分辨是不是在现在的登录页上登录的，不发往第三方签名服务。
-- 关闭后不再发起新的 OpenDy 请求，已发出的请求可能在超时前完成。切换账号会重建推荐会话。删除 App 可清除匿名设备配置。
-
 ## 国内发布地
 
 - 随作品信息默认显示，优先使用作品已有的地区字段；已展示或懒加载的相邻作品、推荐流后面两条缺失有效国内地区时，向 `aweme.snssdk.com/aweme/v1/feed/` 发送作品 ID 补查，不携带登录 Cookie 或账号凭据。服务方仍能看到正常网络请求的来源 IP。
@@ -45,6 +39,3 @@
 DouDuoDuo, a modified version of DouDuo, does not collect, store or share personal data. Settings → Report a Problem only opens the public GitHub Issues page; nothing is uploaded automatically. Account sign-in and all content requests go directly from your device to Douyin and are governed by Douyin's own privacy policy. Saved-to-Photos is used only when you tap Save.
 
 Domestic publication regions are displayed by default. Missing metadata for displayed works, lazily mounted neighbours and the next two recommendations is fetched directly from aweme.snssdk.com using the work ID, without login cookies or credentials. Only a bounded local region cache is retained. The service receives the normal network source IP. These work fields are not verified IP attribution or real-time location.
-
-
-OpenDy is off by default and can be turned on in Settings. Turning it on may invalidate your Douyin login. While enabled, it registers a generated device profile at log.snssdk.com and stores it locally. Feed, related videos and fallback details go directly to api3-normal-c.amemv.com or aweme.snssdk.com with recent post IDs. Only the feed carries your Douyin login, including ttwid, odin_tt, passport_csrf_token and store-region. Related videos and details always go as a guest. Switching accounts resets pagination.

@@ -24,11 +24,11 @@ for keep in ("DYFeedExtras.shortOnlyKey", "DYFeedExtras.portraitOnlyKey", "DYVid
     check(keep in root, f"主页有：{keep}")
 for keep in ("DYDanmakuPolicy.densityKey", "DYDanmakuStyle.fontSizeKey", "DYDanmakuStyle.opacityKey",
              "DYHashtagFilterScreen(currentTags: [], embedded: true)", "DYFeedExtras.liveKey", "DYFeedExtras.adKey", "DYFeedExtras.productKey",
-             "DYOpenDy.preferenceKey", "DYSmoothMotion.key", "DYSmoothMotion.hudKey", "DYVideoUpscale.key", "DYVideoUpscale.fastKey"):
+             "DYSmoothMotion.key", "DYSmoothMotion.hudKey", "DYVideoUpscale.key", "DYVideoUpscale.fastKey"):
     check(keep in s and keep not in root, f"收进子页：{keep}")
 check("使用教程与公告" not in every and "oneduo.app" not in every, "公告已删，不再连原作者的服务器")
 check("DDUpdateChecker.upstreamURL" in s and "原作者 81199000" in s and "GPL-3.0" in s, "关于页注明原作者和许可")
 for gone in ("douyin_island_ring_v1", "douyin_duo_outer_status_v1", "douyin_bar_immersive_hide_status_v1", "douduo_cap60_v1",
-             "douyin_letterbox_blur_v1", "douyin_danmaku_entry_v1", "douyin_wide_landscape_v1", "douyin_portrait_mix_v1", "douyin_two_finger_"):
+             "douyin_letterbox_blur_v1", "douyin_danmaku_entry_v1", "douyin_wide_landscape_v1", "douyin_portrait_mix_v1", "douyin_two_finger_", "DYOpenDy"):
     check(gone not in every, f"开关删了，旧存值也不再读：{gone}")
 sys.exit(1 if fails else 0)

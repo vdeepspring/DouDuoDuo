@@ -102,7 +102,6 @@ final class DYFeedModel: ObservableObject {
     var portraitOnlyActive: Bool { !screenWide && defaults.bool(forKey: "douyin_portrait_only_v1") }
 
     /// 图文的规矩，哪一路来的都一样：单张图、点赞太少的不要，两条图文之间至少隔 galleryGap 条别的。
-    /// App 推荐（OpenDy）一半以上是图文，还多是单张图，不限量就刷不到视频（2026-12 实测，换请求参数降不下来）
     nonisolated static let galleryGap = 9
     nonisolated static let galleryMinImages = 2
     nonisolated static let galleryMinLikes = 100
@@ -192,7 +191,7 @@ final class DYFeedModel: ObservableObject {
     /// background = 停在一条上时的后台补货：每次最多翻 3 页（刷新要等它结束，不能占太久），凑不到也不弹提示
     @discardableResult
     func loadMore(_ bridge: DouyinBridge, background: Bool = false,
-                  excluding previous: Set<String> = [], refresh: Bool = false) async -> Int {
+                  excluding previous: Set<String> = []) async -> Int {
         guard !offlinePlayback else { return 0 }
         #if DEBUG
         if ProcessInfo.processInfo.environment["DOUDUO_HASHTAG_FIXTURE"] == "1" {
@@ -226,17 +225,11 @@ final class DYFeedModel: ObservableObject {
             let pageLimit = background ? 3 : portraitOnlyActive ? 16 : 8
             // 推荐流没有永久尾页。空页或 has_more=0 只影响本轮，定时器仍然可以续拉。
             var emptyPages = 0
-            // 上一页一半以上是图文：视频不够，下一页改向网页推荐要（几乎全是视频）
-            var galleryHeavy = false
             while added < enough && pages < pageLimit {
                 try Task.checkCancellation()
-                // 到底仍连续两页无收获时，最多用一次当前视频的相关推荐，再用网页补齐。
-                let seed = pages == 2 && added == 0 ? relatedSeed : nil
-                let page = try await bridge.fetchRecommendations(refresh: refresh && pages == 0,
-                    relatedTo: seed, webOnly: seed == nil && (galleryHeavy || pages >= 2 && added == 0))
+                let page = try await bridge.fetchFeed().items
                 guard !Task.isCancelled, !offlinePlayback, epoch == offlineEpoch else { return added }
                 pages += 1
-                galleryHeavy = !page.isEmpty && page.filter { !$0.images.isEmpty }.count * 2 >= page.count
                 var seen = Set(items.map(\.id)).union(pool.map(\.id)).union(previous)
                 let fresh = unseen(allowedRecommendations(page)).filter { a in
                     !a.id.isEmpty && (a.images.isEmpty ? a.play != nil || a.live != nil : Self.galleryWanted(a)) && seen.insert(a.id).inserted
@@ -249,7 +242,7 @@ final class DYFeedModel: ObservableObject {
                 }
                 pool.append(contentsOf: fresh)
                 added += fill(want - added)
-                if emptyPages >= 3 || (seed != nil && added > 0) { break }
+                if emptyPages >= 3 { break }
             }
             if added == 0, !background, portraitOnlyActive, !items.isEmpty { onPortraitShortage?() }
             DYLiveModel.log("DDMIX added=\(added) pages=\(pages) pool=\(pool.count) galleries=\(pool.filter { !$0.images.isEmpty }.count) landscapeOnly=\(landscapeOnlyActive) wide=\(screenWide) recent=\(items.suffix(20).filter(Self.isPortrait).count)/\(min(20, items.count))")
@@ -261,12 +254,6 @@ final class DYFeedModel: ObservableObject {
             if !offlinePlayback, epoch == offlineEpoch, items.isEmpty { self.error = error.localizedDescription }
         }
         return added
-    }
-
-    private var relatedSeed: String? {
-        guard let id = handoffCurrentID, let item = items.suffix(2).first(where: { $0.id == id }),
-              item.live == nil, item.images.isEmpty, item.isAd != true else { return nil }
-        return id
     }
 
     /// 点了「不感兴趣」：后面排好的和候选池里同一作者的也拿掉。返回拿掉的 id

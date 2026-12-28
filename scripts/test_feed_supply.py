@@ -36,19 +36,11 @@ harness = r"""
 @MainActor final class DouyinBridge {
     var calls = 0
     var pages: [[DYAweme]] = []
-    var related: [String] = []
-    var refreshes = 0
-    var web: [Bool] = []
-    var webPages: [[DYAweme]] = []
     var beforeResponse: (() -> Void)?
-    func fetchRecommendations(refresh: Bool, relatedTo id: String?, webOnly: Bool) async throws -> [DYAweme] {
+    func fetchFeed() async throws -> (items: [DYAweme], hasMore: Bool) {
         calls += 1
-        if refresh { refreshes += 1 }
-        web.append(webOnly)
-        if webOnly, !webPages.isEmpty { return webPages.removeFirst() }
-        if let id { related.append(id) }
         beforeResponse?()
-        return pages.isEmpty ? [] : pages.removeFirst()
+        return (pages.isEmpty ? [] : pages.removeFirst(), true)
     }
 }
 enum DYLiveModel { static func log(_ text: String) {} }
@@ -122,14 +114,13 @@ __SKIP__
         m.items = [item("a")]; m.pool = []; m.handoffCurrentID = "a"
         let empty = await m.loadMore(refill)
         check(empty == 0 && refill.calls == 3 && !m.loading, "连续空页只试三次并释放加载锁")
-        check(refill.related == ["a"], "仅在末尾连续两页无新条目时请求一次相关推荐")
         refill.pages = [[item("a"), item("b"), item("b")]]
         let continued = await m.loadMore(refill, background: true)
         check(continued == 1 && m.items.map(\.id) == ["a","b"], "空页后自动恢复，并在同一页内去重")
         m.reset()
         refill.pages = [[item("a")], [item("a"), item("b"), item("c")]]
-        let refreshed = await m.loadMore(refill, excluding: ["a", "b"], refresh: true)
-        check(refreshed == 1 && refill.refreshes == 1 && m.items.map(\.id) == ["c"], "刷新首批重复时接着翻，只有首个请求是刷新")
+        let refreshed = await m.loadMore(refill, excluding: ["a", "b"])
+        check(refreshed == 1 && m.items.map(\.id) == ["c"], "刷新首批重复时接着翻")
         refill.pages = [[item("late")]]
         refill.beforeResponse = { m.reset() }
         let stale = await m.loadMore(refill)
@@ -148,21 +139,19 @@ __SKIP__
         }
         check(m.items.map(\.id) == (0..<240).map { "v\($0)" } && m.pool.isEmpty,
               "连续 240 条，10 轮空页后均恢复，顺序不乱且不重复")
-        // App 推荐里图文过半：限量、去单图，视频不够用网页推荐补
+        // 图文过半的页：限量、去单图
         defaults.removeObject(forKey: "douyin_portrait_only_v1")
         let app = DouyinBridge(); m.reset()
         for b in 0..<30 {   // 每页 1 多图 + 2 单图 + 1 低赞 + 2 视频
             app.pages.append([item("g\(b)", pics: 3, digg: 500), item("s\(b)a", pics: 1, digg: 9999), item("x\(b)", tall: b % 2 == 0),
                               item("s\(b)b", pics: 1, digg: 9999), item("low\(b)", pics: 3, digg: 99), item("y\(b)")])
-            app.webPages.append((0..<6).map { item("w\(b)-\($0)") })
+            app.pages.append((0..<6).map { item("w\(b)-\($0)") })
         }
         for _ in 0..<12 { await m.loadMore(app) }
         let at = m.items.indices.filter { !m.items[$0].images.isEmpty }
         let apart = zip(at, at.dropFirst()).map { $1 - $0 - 1 }
         check(m.items.count >= 60 && at.count >= 5 && apart.allSatisfy { $0 >= 9 }, "图文每 10 条最多 1 条 n=\(m.items.count) at=\(at)")
         check(at.allSatisfy { m.items[$0].id.hasPrefix("g") }, "单图和点赞不到 100 的都不出")
-        check(app.web.first == false && app.web.contains(true) && zip(app.web, app.web.dropFirst()).allSatisfy { !($0 && $1) },
-              "图文过半的下一页改问网页，之后仍先问 App 推荐")
         check(m.pool.filter { !$0.images.isEmpty }.count <= DYFeedModel.galleryStockCap, "图文存货有上限")
         // 已经排得很密的，重排后也按规矩来；当前这条不动
         m.reset(); m.items = (0..<20).map { item("d\($0)", pics: $0 % 2 == 0 ? 3 : 0, digg: 500) }

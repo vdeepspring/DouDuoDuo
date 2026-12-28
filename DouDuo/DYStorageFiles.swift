@@ -195,6 +195,11 @@ actor DYStorageFiles {
     static func cleanLeftoversAtLaunch() {
         DispatchQueue.global(qos: .utility).async {
             let fm = FileManager.default
+            // App 推荐（OpenDy）已删：清掉它的匿名设备资料、开关和登录摘要
+            _ = removeIfPresent(URL.applicationSupportDirectory.appending(path: "OpenDy"))
+            for key in ["douyin_opendy_feed_v1", "douyin_opendy_feed_v2", "douduo_opendy_sessions_v1"] {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
             guard let files = try? fm.contentsOfDirectory(at: fm.temporaryDirectory,
                                                           includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
             var removed = 0

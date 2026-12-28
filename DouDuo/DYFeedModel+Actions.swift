@@ -72,7 +72,7 @@ extension DYFeedModel {
         let previous = Set(items.map(\.id))
         let replacement = DYFeedModel(defaults: defaults)
         replacement.screenWide = screenWide
-        await replacement.loadMore(bridge, excluding: excludingCurrentItems ? previous : [], refresh: true)
+        await replacement.loadMore(bridge, excluding: excludingCurrentItems ? previous : [])
         try Task.checkCancellation()
         guard epoch == offlineEpoch else { throw CancellationError() }
         return replacement

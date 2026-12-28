@@ -18,7 +18,6 @@ struct DYFeedLifecycle<Host: DYRecommendFeedHost>: ViewModifier {
     @AppStorage(DYHashtagFilter.storageKey) private var blockedHashtags = ""
     @AppStorage(DYFeedExtras.liveKey) private var feedLiveOn = true
     @AppStorage(DYFeedExtras.adKey) private var feedAdsOn = true
-    @AppStorage(DYOpenDy.preferenceKey) private var appFeed = DYOpenDy.defaultOn
     @AppStorage(DYFeedExtras.shortOnlyKey) private var shortOnlyMax = 0
     @AppStorage(DYFeedExtras.portraitOnlyKey) private var portraitOnly = false
 
@@ -212,13 +211,6 @@ struct DYFeedLifecycle<Host: DYRecommendFeedHost>: ViewModifier {
         }
         .onChange(of: feed.items.map(\.id)) { _, _ in host.feedGrew() }
         // 只刷短视频 / 只放竖屏改变选片口径：后面排好的按新规则重排
-        .onChange(of: appFeed) { _, _ in
-            DYOpenDy.reset()
-            DYFeedGallery.shared.reset()
-            guard host.initialized, !feed.offlinePlayback else { return }
-            Task { await host.refreshRecommendations() }
-        }
-        .onReceive(DYOpenDyLogin.shared.expired) { host.showToast("抖音登录已失效，请重新登录；再次失效可在设置里关闭「App 推荐」") }
         .onChange(of: shortOnlyMax) { _, _ in host.remixUpcoming() }
         .onChange(of: portraitOnly) { _, _ in host.remixUpcoming() }
         .onReceive(DYOfflineDownloads.shared.$isOffline.removeDuplicates()) { offline in
