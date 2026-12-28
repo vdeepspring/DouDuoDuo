@@ -45,6 +45,9 @@ precondition(D.step(dragged: -60, velocity: -0.45, pageHeight: h) == -1, "快速
 precondition(D.step(dragged: 60, velocity: 0.05, pageHeight: h) == 0, "慢拖不到 1/4 屏弹回")
 // 点按带一下（位移很小）即便速度快也不翻
 precondition(D.step(dragged: 8, velocity: 1.2, pageHeight: h) == 0, "几 pt 的抖动不翻页")
+precondition(D.step(dragged: 0, velocity: 1.19, pageHeight: h) == 1, "App 正忙、列表没来得及动的快甩照样翻")
+precondition(D.step(dragged: 0, velocity: -1.5, pageHeight: h) == -1, "同上，往回")
+precondition(D.step(dragged: 0, velocity: 0.8, pageHeight: h) == 0, "没动又不够快不翻")
 // 慢拖过 1/4 屏：翻
 precondition(D.step(dragged: 180, velocity: 0, pageHeight: h) == 1, "慢拖过 1/4 屏翻页")
 precondition(D.step(dragged: -180, velocity: 0, pageHeight: h) == -1, "慢拖过 1/4 屏回上一条")

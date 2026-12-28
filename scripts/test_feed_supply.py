@@ -179,8 +179,15 @@ __SKIP__
             if long.pages.isEmpty { break }
         }
         m.fill(50)   // 最后一轮两页一起到，多出来的还在候选池
-        check(m.items.map(\.id) == (0..<240).map { "v\($0)" } && m.pool.isEmpty,
-              "连续 240 条，10 轮空页后均恢复，顺序不乱且不重复")
+        // 同时要的两页谁先到不保证，相邻两页可能对调；页内顺序、条数、不重复必须严格
+        let got = m.items.compactMap { Int($0.id.dropFirst()) }
+        let blocks = stride(from: 0, to: got.count, by: 6).map { Array(got[$0..<min($0 + 6, got.count)]) }
+        let tidy = blocks.enumerated().allSatisfy { i, b in
+            b[0] % 6 == 0 && b == Array(b[0]..<(b[0] + 6)) && abs(b[0] / 6 - i) <= 1
+        }
+        if got != Array(0..<240) { print("SWAP", blocks.map { $0[0] / 6 }) }
+        check(got.sorted() == Array(0..<240) && tidy && m.pool.isEmpty,
+              "连续 240 条，10 轮空页后均恢复，不丢不重复，页内顺序不乱")
         // 图文过半的页：限量、去单图
         defaults.removeObject(forKey: "douyin_portrait_only_v1")
         let app = DouyinBridge(); m.reset()

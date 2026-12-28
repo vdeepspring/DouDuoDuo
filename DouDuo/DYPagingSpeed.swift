@@ -226,6 +226,9 @@ enum DYFeedPagingDecision {
     static let flickVelocity: CGFloat = 0.35
     /// 快甩至少拖动的距离（列表实际位移，不含系统起拖前的十来 pt 死区）
     static let flickMinDistance: CGFloat = 16
+    /// 列表一点没动却甩得这么快：App 正忙时手指的移动攒成一次送到，还没来得及滚手就抬了（多见于刚启动的第一下）。
+    /// 日志里 14 次都是位移正好 0、速度 1.19～3.28；手抖总会带出几 pt，不会正好是 0
+    static let stalledFlickVelocity: CGFloat = 1
     /// 抬手前平均速度的统计窗口
     static let recentWindow: CFTimeInterval = 0.08
 
@@ -233,6 +236,7 @@ enum DYFeedPagingDecision {
     /// - velocity: 松手速度（pt/ms，正 = 往下一条）
     /// - 返回 -1 上一条 / 0 原页 / 1 下一条
     static func step(dragged: CGFloat, velocity: CGFloat, pageHeight: CGFloat) -> Int {
+        if abs(dragged) < 1, abs(velocity) >= stalledFlickVelocity { return velocity > 0 ? 1 : -1 }
         if abs(velocity) >= flickVelocity {
             // 快甩看方向：顺着拖动方向甩才翻；拖出去又往回甩 = 撤回，留在原页
             guard abs(dragged) >= flickMinDistance, (dragged > 0) == (velocity > 0) else { return 0 }
@@ -419,7 +423,10 @@ final class DYPagingDelegate: NSObject, UIScrollViewDelegate {
         recordSample(scrollView)
         let recent = DYFeedPagingDecision.recentVelocity(dragSamples)
         let v = DYFeedPagingDecision.effectiveVelocity(release: velocity.y, recent: recent)
-        let step = DYFeedPagingDecision.step(dragged: dragged, velocity: v, pageHeight: h)
+        // 位移为 0 时只能靠速度猜，横着划的不算
+        let finger = scrollView.panGestureRecognizer.velocity(in: scrollView)
+        let sideways = abs(dragged) < 1 && abs(finger.x) > abs(finger.y)
+        let step = sideways ? 0 : DYFeedPagingDecision.step(dragged: dragged, velocity: v, pageHeight: h)
         var index = curIndex0 + step
         index = min(max(index, 0), max(items.count - 1, 0))
         DYLiveModel.log(String(format: "DDSWIPEDECIDE step=%d dragged=%.0f/%.0f v=%.2f release=%.2f recent=%@",
