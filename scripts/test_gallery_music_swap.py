@@ -8,7 +8,7 @@ F = read_source(R / "DouyinFeedView.swift")
 assert "musicURLs: item.galleryMusicURLs" in F, "备用地址没传给图集"
 prop = F[F.index("    var galleryMusicURLs: [URL] {"):]
 prop = prop[:prop.index("\n    }\n") + 7]
-cls = G[G.index("// BEGIN DYGalleryAudioGate"):G.index("/// 图文打开评论后")]
+cls = G[G.index("// BEGIN DYGalleryAudioGate"):G.index("/// 图集上的点按")]
 
 tmp = tempfile.TemporaryDirectory(prefix="douduo-music-"); d = pathlib.Path(tmp.name)
 with wave.open(str(d / "a.wav"), "wb") as w:

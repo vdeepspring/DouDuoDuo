@@ -607,7 +607,9 @@ struct PlayerPage: View {
     /// 评论打开且要把画面缩到评论上方
     private var showsVideoAboveComments: Bool { isActive && commentVideoFrame != nil }
 
-    /// 画面没被放大、不是看完整画面时才画环境光。开侧栏评论时照画：画面只是换了位置
+    /// 画面没被放大、不是看完整画面时才画环境光。看评论时藏起来（lightsOff）
+    /// 正在看评论：环境光和封面底都关掉，画面四周纯黑。半折叠停在触控板时不算
+    private var lightsOff: Bool { commentsOpen && !touchpadEngaged }
     private var showsAmbient: Bool { videoAspect > 0 && videoScale == 1 && !fullPicture }
     /// 用户自己暂停了才显示进度条；缓冲、切后台不算。看完整画面时一直显示
     private var showsProgress: Bool { isActive && (seeking || fullPicture || userPaused && !cleanScreen) }
@@ -676,8 +678,11 @@ struct PlayerPage: View {
             DYCoverBackdrop(url: posterURL)
                 // 侧栏评论时也铺满上下安全区（左右由外层裁剪），底部不留白边 / 黑边
                 .ignoresSafeArea(edges: restrictsPlaybackToPane ? .vertical : .all)
-                // 看完整画面时两边纯黑，只看画面本身
-                .opacity(fullPicture ? 0 : 1)
+                // 看完整画面、看评论时四周纯黑，只看画面本身
+                .opacity(fullPicture || lightsOff ? 0 : 1)
+                // 宽屏关侧栏评论时当场回来：右边露出的那条底（DYPaneBackdrop）一直亮着，这里慢慢亮会夹出一道黑边
+                .animation(commentReduceMotion || !lightsOff && (paneWidths?.rest ?? 0) >= DYDuoMetrics.legacyWideMin
+                           ? nil : .easeOut(duration: 0.2), value: lightsOff)
                 .allowsHitTesting(false)
                 .accessibilityIdentifier("douyin.video.letterbox.cover")
             // 同一个画面层只改填充、缩放和位移，不重建，打开评论时不闪黑、不断播
@@ -723,10 +728,11 @@ struct PlayerPage: View {
                     let settled = (progress == 0 || progress == 1) && pane == (restrictsPlaybackToPane ? 1 : 0)
                     let lifted = progress == 1 || progress > 0 && !showsVideoAboveComments
                     DYAmbientStage(engine: ambient, item: vlc == nil ? player?.currentItem : nil, cover: posterURL,
-                                   videoAspect: videoAspect, fills: fillWidth, running: isActive && isPlaying && settled,
+                                   videoAspect: videoAspect, fills: fillWidth, running: isActive && isPlaying && settled && !lightsOff,
                                    commentFrame: lifted ? commentVideoFrame ?? lastCommentFrame : nil)
-                        .opacity(settled ? 1 : 0)
-                        .animation(commentReduceMotion ? nil : .easeOut(duration: 0.1), value: settled)
+                        // 看评论时只藏起来、不拆：拆了重装，暂停中的视频等不到新的一帧，关评论后光回不来
+                        .opacity(settled && !lightsOff ? 1 : 0)
+                        .animation(commentReduceMotion ? nil : .easeOut(duration: 0.1), value: settled && !lightsOff)
                         .zIndex(settled ? 0 : -1)
                 }
                 .animation(commentReduceMotion ? nil : DYCommentMotion.animation, value: showsVideoAboveComments)
