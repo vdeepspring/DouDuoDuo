@@ -16,7 +16,10 @@ def check(ok, name):
 
 
 check("sourceWidth = 96" in a and "kCVPixelBufferWidthKey" in a, "只向播放器要小图")
-check("420YpCbCr8BiPlanarFullRange" in a and "32BGRA," not in a, "要视频原生格式，不让系统整张转色")
+check("420YpCbCr8BiPlanarVideoRange" in a and "BiPlanarFullRange" not in a and "32BGRA," not in a, "要视频原生格式，不让系统整张转一遍")
+check("kvImageDoNotTile" in a, "模糊单线程算，不为一张小图叫醒几个线程")
+check("gap / stride" in a, "降速后的间隔不当成帧长，画面一动能回到 30 次")
+check("cut ? 1 : pace[i]" in a, "切镜头当场换色")
 check("isLowPowerModeEnabled" in a and "thermalState" in a and "powerChanged" in a, "低电量 / 发热停取帧，恢复后叫醒")
 check("static let band: CGFloat = 3" in a, "只盖进画面几个点，不挡视频")
 check("- 1 / k) / Self.band" in a, "渐变从画面里面开始，边界外不透出暗线")

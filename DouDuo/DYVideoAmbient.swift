@@ -4,11 +4,12 @@ import SwiftUI
 import UIKit
 
 // 环境光：画面没铺满时，留边里放画面的镜像，糊开、往外渐暗，跟着画面变色。
-// 省电靠四条，改的时候别丢：
-// 1. 向播放器直接要约 96px 宽的小图，不取原画；
-// 2. 每秒最多 30 次（跟多数视频一致，少了会一跳一跳），两次之间在这里做平滑，不用系统动画（动画会让整屏一直重合成）；
-// 3. 镜像、压暗、接缝渐变算进同一张小图，屏幕上只有留边那几条图层，不挂遮罩；
-// 4. 暂停、滑走、画面铺满、画面没变时不算；微热减半，发热或低电量模式停掉，退回封面。
+// 省电和跟手靠这几条，改的时候别丢：
+// 1. 向播放器直接要约 96px 宽的小图，用视频原生的 420v：要别的格式，系统会先把原尺寸整张转一遍；
+// 2. 跟着视频的帧走：按下一帧的上屏时刻提前几毫秒算好，跟画面同一次合成，不慢半拍也不多合成一遍；
+// 3. 每秒最多 30 次，画面变化小降到 15 次，一有大变化马上回来。平滑在这里做，不用系统动画（动画会让整屏一直重合成）；
+// 4. 镜像、压暗、接缝渐变算进同一张小图，模糊只算留边那几条；屏幕上只有那几条图层，不挂遮罩；
+// 5. 暂停、滑走、画面铺满、画面没变时不算；微热减半，发热或低电量模式停掉，退回封面。
 
 /// 整页小图里每个像素从画面哪一点取色、压多暗、透多少。只跟尺寸有关，尺寸不变就不重算
 struct DYAmbientMap {
@@ -16,9 +17,9 @@ struct DYAmbientMap {
     /// 接缝靠“贴边不糊、越远越糊”接上，宽了就挡画面，还会看出一条带子
     static let band: CGFloat = 3
     /// 整页小图的长边
-    static let longSide: CGFloat = 200
+    static let longSide: CGFloat = 160
     /// 三档模糊（pt），每个像素按离画面多远在相邻两档之间取
-    static let blurs: [CGFloat] = [2, 9, 28]
+    static let blurs: [CGFloat] = [3.5, 10, 28]
     /// 最外沿的亮度
     static let edgeGain: Float = 0.6
 
@@ -29,14 +30,20 @@ struct DYAmbientMap {
     let alpha: [Float]
     /// 用哪两档模糊：0…2，整数部分是低的那档
     let blur: [Float]
-    /// 每 1/12 秒往新画面走多少：贴边跟得紧，远处慢慢来
+    /// 每 1/12 秒往新画面走多少：贴边几乎当场到，远处稍微缓一缓防闪
     let follow: [Float]
     /// 三档模糊的核（奇数）
     let kernels: [UInt32]
     /// 看得见的像素（alpha > 0），算图只算这些
     let live: [Int32]
-    /// 屏幕上要贴图的几条（页面坐标），互不重叠
-    let strips: [CGRect]
+    /// 要做模糊的几块（小图坐标 x、y、宽、高），盖住全部 live
+    let patches: [(x: Int, y: Int, w: Int, h: Int)]
+    /// 每个像素的抖动（±0.5 级）：暗部渐变不出一圈圈色带
+    let dither: [Float]
+    /// 屏幕上要贴图的几条（页面坐标），互不重叠。
+    /// 只有盖进画面的窄边要透明，留边都不透明：整条带透明的话，视频每出一帧都要重新混合一大片
+    struct Strip: Equatable { let rect: CGRect, solid: Bool }
+    let strips: [Strip]
 
     static func gaps(page: CGSize, video: CGRect) -> UIEdgeInsets {
         func gap(_ v: CGFloat) -> CGFloat { v > 2 ? v : 0 }
@@ -83,7 +90,7 @@ struct DYAmbientMap {
                 let level = want < Self.blurs[1] ? (want - Self.blurs[0]) / (Self.blurs[1] - Self.blurs[0])
                     : 1 + min(1, (want - Self.blurs[1]) / (Self.blurs[2] - Self.blurs[1]))
                 blur.append(Float(level))
-                follow.append(0.9 - 0.45 * Float(level / 2))
+                follow.append(0.98 - 0.13 * Float(level / 2))
             }
         }
         self.index = index; self.gain = gain; self.alpha = alpha; self.blur = blur; self.follow = follow
@@ -92,17 +99,39 @@ struct DYAmbientMap {
         let b = Self.band + 2 / k   // 多留一格，渐变走完才到图层边
         let top = gap.top > 0 ? video.minY + b : 0, bottom = gap.bottom > 0 ? video.maxY - b : page.height
         let left = gap.left > 0 ? video.minX + b : 0, right = gap.right > 0 ? video.maxX - b : page.width
-        strips = [CGRect(x: 0, y: 0, width: page.width, height: top),
-                  CGRect(x: 0, y: bottom, width: page.width, height: page.height - bottom),
-                  CGRect(x: 0, y: top, width: left, height: bottom - top),
-                  CGRect(x: right, y: top, width: page.width - right, height: bottom - top)]
-            .filter { $0.width > 0.5 && $0.height > 0.5 }
+        let inTop = gap.top > 0 ? video.minY : 0, inBottom = gap.bottom > 0 ? video.maxY : page.height
+        let inLeft = gap.left > 0 ? video.minX : 0, inRight = gap.right > 0 ? video.maxX : page.width
+        func ring(_ outer: CGRect, _ inner: CGRect, solid: Bool) -> [Strip] {
+            [CGRect(x: outer.minX, y: outer.minY, width: outer.width, height: inner.minY - outer.minY),
+             CGRect(x: outer.minX, y: inner.maxY, width: outer.width, height: outer.maxY - inner.maxY),
+             CGRect(x: outer.minX, y: inner.minY, width: inner.minX - outer.minX, height: inner.height),
+             CGRect(x: inner.maxX, y: inner.minY, width: outer.maxX - inner.maxX, height: inner.height)]
+                .filter { $0.width > 0.5 && $0.height > 0.5 }.map { Strip(rect: $0, solid: solid) }
+        }
+        let edge = CGRect(x: inLeft, y: inTop, width: inRight - inLeft, height: inBottom - inTop)
+        strips = ring(CGRect(origin: .zero, size: page), edge, solid: true)
+            + ring(edge, CGRect(x: left, y: top, width: right - left, height: bottom - top), solid: false)
+        patches = [CGRect(x: 0, y: 0, width: page.width, height: top),
+                   CGRect(x: 0, y: bottom, width: page.width, height: page.height - bottom),
+                   CGRect(x: 0, y: top, width: left, height: bottom - top),
+                   CGRect(x: right, y: top, width: page.width - right, height: bottom - top)]
+            .filter { $0.width > 0.5 && $0.height > 0.5 }.map { r in
+            let x0 = max(0, Int(r.minX * k) - 1), y0 = max(0, Int(r.minY * k) - 1)
+            return (x0, y0, min(w, Int((r.maxX * k).rounded(.up)) + 1) - x0, min(h, Int((r.maxY * k).rounded(.up)) + 1) - y0)
+        }
+        // 交错梯度噪声：相邻像素错得开，没有颗粒团
+        dither = (0..<w * h).map { i in
+            let v = 0.06711056 * Double(i % w) + 0.00583715 * Double(i / w)
+            let n = 52.9829189 * (v - v.rounded(.down))
+            return Float(n - n.rounded(.down)) - 0.5
+        }
     }
 }
 
 /// 取帧、算图都在自己的后台队列，主线程只换图。每个播放页一个
 final class DYAmbientEngine: @unchecked Sendable {
     static let rate: Double = 30
+    /// 微热，或者画面变化小
     static let warmRate: Double = 15
     private static let sourceWidth = 96
 
@@ -118,11 +147,23 @@ final class DYAmbientEngine: @unchecked Sendable {
     private var hasFrame = false
     private var wanted = false
     private var timer: DispatchSourceTimer?
-    private var timerRate: Double = 0
-    /// map.follow 换算成现在这个帧率的每次步长：帧率变了，跟随快慢不变
+    /// 正在一拍一拍地走
+    private var ticking = false
+    private var lastStep: CFTimeInterval = 0
+    /// 上一帧在片子里的时刻、帧长（秒）；连着几次没等到新帧
+    private var lastPTS = -1.0
+    private var frameLength = 1.0 / 30
+    private var misses = 0
+    /// 这一次隔了几帧才去取
+    private var stride = 1.0
+    /// 算一次图要多久：提前这么久动手，正好赶上那一帧上屏
+    private var cost = 0.002
+    /// 画面连着多少次变化都很小
+    private var calm = 0
+    /// map.follow 换算成这一步该走多少，步长（毫秒）变了才重算
     private var pace: [Float] = []
-    private var cutPace: Float = 0.9
-    /// 喂图的（直播）：两张图隔一两秒，过渡放慢到差不多一样长
+    private var paceKey = 0
+    /// 喂图的（直播）：两张图隔一两秒，过渡放慢一点，看着是连着变的
     private var drifts = false
     /// 取来的小图转成 RGB
     private var small: [UInt32] = []
@@ -133,7 +174,7 @@ final class DYAmbientEngine: @unchecked Sendable {
     private static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
     private var colorSpace = DYAmbientEngine.sRGB
     /// 主线程上换图；只在主线程设
-    @MainActor var onImage: ((CGImage, [CGRect], CGSize, CGRect) -> Void)?
+    @MainActor var onImage: ((_ clear: CGImage, _ solid: CGImage, [DYAmbientMap.Strip], CGSize, CGRect) -> Void)?
 
     // 每个 item 挂一个输出，只在主线程读写
     @MainActor private var outputs = NSMapTable<AVPlayerItem, AVPlayerItemVideoOutput>.weakToStrongObjects()
@@ -149,8 +190,8 @@ final class DYAmbientEngine: @unchecked Sendable {
         guard let item, outputs.object(forKey: item) == nil, !DDPerfExperiment.off("AMBIENT") else { return }
         let w = Self.sourceWidth, h = aspect > 0 ? max(16, min(256, Int(Double(w) / aspect / 2) * 2)) : 128
         let out = AVPlayerItemVideoOutput(pixelBufferAttributes: [
-            // 视频原生就是 YUV：要 BGRA 的话系统得先把原尺寸整张转色再缩，占用高一截
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+            // 视频原生就是这个格式：要 BGRA 或 FullRange，系统得先把原尺寸整张转一遍再缩，占用高一截
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             kCVPixelBufferWidthKey as String: w, kCVPixelBufferHeightKey as String: h])
         item.add(out)
         outputs.setObject(out, forKey: item)
@@ -161,7 +202,7 @@ final class DYAmbientEngine: @unchecked Sendable {
         let out = item.flatMap { outputs.object(forKey: $0) }
         guard out !== using else { return }
         using = out
-        queue.async { [self] in output = out; retime() }
+        queue.async { [self] in output = out; lastPTS = -1; frameLength = 1.0 / 30; stride = 1; calm = 0; retime() }
     }
 
     /// 播放器要还给预热池或拆掉
@@ -191,13 +232,21 @@ final class DYAmbientEngine: @unchecked Sendable {
     }
 
     /// 直播：VLC 不给像素，只能隔一会儿截一张小图喂进来。两张之间慢慢过渡，看着是连着变的
-    @MainActor func follow(_ image: CGImage) {
-        queue.async { [self] in
-            guard !hasFrame else { return }
-            if !drifts { drifts = true; pace = [] }
-            cover = Self.shrunk(image)
-            showCover(jump: shown.isEmpty)
-            retime()
+    /// 返回跟上一张比变没变，没怎么变就可以隔久一点再截
+    @discardableResult
+    @MainActor func follow(_ image: CGImage) async -> Bool {
+        await withCheckedContinuation { done in
+            queue.async { [self] in
+                guard !hasFrame else { return done.resume(returning: true) }
+                if !drifts { drifts = true; paceKey = 0 }
+                cover = Self.shrunk(image)
+                let before = target
+                showCover(jump: shown.isEmpty)
+                var sum: Float = 0
+                if before.count == target.count, let map { for at in map.live { sum += abs(before[Int(at) * 3 + 1] - target[Int(at) * 3 + 1]) } }
+                retime()
+                done.resume(returning: before.count != target.count || sum / Float(max(1, map?.live.count ?? 1)) > 4)
+            }
         }
     }
 
@@ -224,7 +273,7 @@ final class DYAmbientEngine: @unchecked Sendable {
     private func rebuild() {
         let rows = video.height > 0 && video.width > 0 ? max(16, min(256, Int(CGFloat(Self.sourceWidth) * video.height / video.width))) : 0
         map = DYAmbientMap(page: page, video: video, sourceWidth: Self.sourceWidth, sourceHeight: rows)
-        shown = []; target = []; pace = []; offsets = []
+        shown = []; target = []; paceKey = 0; offsets = []
         let (w, h) = smallSize
         if hasFrame, let map, w > 0, small.count == w * h {
             // 只是换了位置（开合评论、转屏）：拿最近一帧重算，先退回封面会闪一下
@@ -267,42 +316,76 @@ final class DYAmbientEngine: @unchecked Sendable {
     }
 
     private func retime() {
-        var rate = allowedRate
         // 不再取帧了，但上一次还没过渡完：走完再停
-        if rate == 0, !settled { rate = Self.warmRate }
-        guard rate != timerRate || pace.count != map?.follow.count else { return }
-        if rate > 0, let map {
-            let e = Float(12 / rate) * (drifts ? 0.12 : 1)
-            pace = map.follow.map { 1 - pow(1 - $0, e) }
-            cutPace = 1 - pow(0.05, e)
-        }
+        let on = map != nil && (allowedRate > 0 || !settled)
+        guard on != ticking else { return }
+        ticking = on
         timer?.cancel(); timer = nil
-        timerRate = rate
-        guard rate > 0 else { return }
-        let t = DispatchSource.makeTimerSource(queue: queue)
-        t.schedule(deadline: .now(), repeating: 1 / rate, leeway: .milliseconds(3))
-        t.setEventHandler { [weak self] in self?.tick() }
-        t.resume()
-        timer = t
+        if on { misses = 0; lastStep = 0; wake(after: 0) }
+    }
+
+    /// 只定下一次，不用固定间隔的定时器：间隔跟着视频的帧走
+    private func wake(after wait: Double) {
+        let t = timer ?? {
+            let t = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
+            t.setEventHandler { [weak self] in self?.tick() }
+            timer = t
+            t.schedule(deadline: .distantFuture)
+            t.resume()
+            return t
+        }()
+        t.schedule(deadline: .now() + wait, leeway: .milliseconds(1))
     }
 
     private func tick() {
-        guard let map else { retime(); return }
-        if allowedRate > 0 {
-            if let output {
-                // 这张图要挂到下一次取帧，取中间那一刻的画面，不总慢半拍
-                let t = output.itemTime(forHostTime: CACurrentMediaTime() + 0.5 / timerRate)
-                if output.hasNewPixelBuffer(forItemTime: t), let pb = output.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: nil) {
-                    take(pb, map: map)
-                }
+        guard ticking, let map else { retime(); return }
+        var wait = 1 / Self.warmRate
+        let limit = allowedRate
+        if limit > 0, let output {
+            let now = CACurrentMediaTime(), lead = min(0.012, cost * 1.2) + Self.handoff
+            let t = output.itemTime(forHostTime: now + lead)
+            var at = CMTime.invalid
+            if output.hasNewPixelBuffer(forItemTime: t), let pb = output.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: &at) {
+                take(pb, map: map)
+                step(map, now: now)
+                cost += (min(0.01, CACurrentMediaTime() - now) - cost) * 0.2
+                misses = 0
+                let pts = at.isNumeric ? at.seconds : t.seconds, gap = pts - lastPTS
+                if lastPTS >= 0, gap > 0.005, gap < 0.12 * stride { frameLength = max(0.008, gap / stride) }
+                lastPTS = pts
+            } else {
+                misses += 1
+                if !settled, now - lastStep > 0.03 { step(map, now: now) }
             }
-        } else if wanted, hasFrame {
-            // 发热或低电量：退回封面，不停在某一帧的颜色上
-            hasFrame = false
-            showCover(jump: false)
+            wait = nextWait(output, limit: limit, lead: lead)
+        } else {
+            if wanted, hasFrame, limit == 0 {
+                // 发热或低电量：退回封面，不停在某一帧的颜色上
+                hasFrame = false
+                showCover(jump: false)
+            }
+            if !settled { step(map, now: CACurrentMediaTime()) }
         }
-        if !settled { step(map) }
         retime()
+        if ticking { wake(after: wait) }
+    }
+
+    /// 图交给系统到真正上屏还要差不多一帧，提前算进去，光才不比画面晚
+    private static let handoff = 0.016
+    /// 连着这么多次变化都小才降速
+    private static let calmAfter = 5
+
+    /// 离下一帧该动手还有多久
+    private func nextWait(_ output: AVPlayerItemVideoOutput, limit: Double, lead: Double) -> Double {
+        // 该来的帧还没来：紧着问几次；一直没有（卡住、放完）就慢慢问
+        guard misses == 0, lastPTS >= 0 else { return misses < 8 ? 0.005 : 0.05 }
+        let now = CACurrentMediaTime()
+        let here = output.itemTime(forHostTime: now).seconds, speed = output.itemTime(forHostTime: now + 1).seconds - here
+        guard here.isFinite, speed > 0.05 else { return 0.05 }
+        let rate = calm >= Self.calmAfter ? min(limit, Self.warmRate) : limit
+        let frames = max(1, ((speed / rate - 0.002) / frameLength).rounded(.up))
+        stride = frames
+        return min(0.1, max(0.002, (lastPTS + frames * frameLength - here) / speed - lead))
     }
 
     private func take(_ pb: CVPixelBuffer, map: DYAmbientMap) {
@@ -334,10 +417,12 @@ final class DYAmbientEngine: @unchecked Sendable {
         smallSize = (w, h)
         small.withUnsafeMutableBufferPointer { out in
             func byte(_ v: Float) -> UInt32 { UInt32(max(0, min(255, v + 0.5))) }
+            // 420v：亮度 16…235，色度 16…240
+            let lk: Float = 255 / 219, ck: Float = 255 / 224
             for y in 0..<h {
                 for x in 0..<w {
-                    let l = Float(ys[y * ly + x]), c = y / 2 * lc + x / 2 * 2
-                    let u = Float(cs[c]) - 128, v = Float(cs[c + 1]) - 128
+                    let l = (Float(ys[y * ly + x]) - 16) * lk, c = y / 2 * lc + x / 2 * 2
+                    let u = (Float(cs[c]) - 128) * ck, v = (Float(cs[c + 1]) - 128) * ck
                     out[y * w + x] = 255 << 24 | byte(l + rv * v) << 16 | byte(l + gu * u + gv * v) << 8 | byte(l + bu * u)
                 }
             }
@@ -367,8 +452,13 @@ final class DYAmbientEngine: @unchecked Sendable {
             page.withUnsafeMutableBytes { a in
                 out.withUnsafeMutableBytes { b in
                     var from = vImage_Buffer(data: a.baseAddress, height: vImagePixelCount(map.height), width: vImagePixelCount(map.width), rowBytes: map.width * 4)
-                    var to = vImage_Buffer(data: b.baseAddress, height: vImagePixelCount(map.height), width: vImagePixelCount(map.width), rowBytes: map.width * 4)
-                    vImageTentConvolve_ARGB8888(&from, &to, nil, 0, 0, kernel, kernel, nil, vImage_Flags(kvImageEdgeExtend))
+                    // DoNotTile：图太小，拆给几个线程算，叫醒它们比算图还费电
+                    for r in map.patches where r.w > 0 && r.h > 0 {
+                        var to = vImage_Buffer(data: b.baseAddress! + (r.y * map.width + r.x) * 4, height: vImagePixelCount(r.h),
+                                               width: vImagePixelCount(r.w), rowBytes: map.width * 4)
+                        vImageTentConvolve_ARGB8888(&from, &to, nil, vImagePixelCount(r.x), vImagePixelCount(r.y), kernel, kernel, nil,
+                                                    vImage_Flags(kvImageEdgeExtend | kvImageDoNotTile))
+                    }
                 }
             }
             return out
@@ -392,9 +482,17 @@ final class DYAmbientEngine: @unchecked Sendable {
         }
     }
 
-    /// 往目标走一步。切镜头时跟得快，平时慢，防抖
-    private func step(_ map: DYAmbientMap) {
+    /// 往目标走一步。切镜头当场换过去，平时留一点过渡防闪
+    private func step(_ map: DYAmbientMap, now time: CFTimeInterval) {
+        let past = lastStep > 0 ? min(0.15, max(1 / 60, time - lastStep)) : 1 / Self.rate
+        lastStep = time
         guard shown.count == target.count else { shown = target; settled = true; publish(map); return }
+        let key = Int((past * 200).rounded())   // 5 毫秒一档
+        if key != paceKey || pace.count != map.follow.count {
+            paceKey = key
+            let e = Float(key) / 200 * 12 * (drifts ? 0.2 : 1)
+            pace = map.follow.map { 1 - pow(1 - $0, e) }
+        }
         var sum: Float = 0, peak: Float = 0
         map.live.withUnsafeBufferPointer { live in target.withUnsafeBufferPointer { to in shown.withUnsafeMutableBufferPointer { now in
             for at in live {
@@ -402,14 +500,16 @@ final class DYAmbientEngine: @unchecked Sendable {
             }
             // 看不出差别就不换图，屏幕不用重画
             guard peak > 1 else { return }
-            let cut = sum / Float(max(1, live.count * 3)) > 24
+            let cut = !drifts && sum / Float(max(1, live.count * 3)) > 24
             pace.withUnsafeBufferPointer { pace in
                 for at in live {
-                    let i = Int(at), k = cut ? cutPace : pace[i]
+                    let i = Int(at), k = cut ? 1 : pace[i]
                     for c in i * 3..<i * 3 + 3 { now[c] += (to[c] - now[c]) * k }
                 }
             }
         } } }
+        // 平均差不到 4 级、最大不到 40 级算变化小：糊过的色块这点差别，15 次和 30 次看不出来
+        calm = sum / Float(max(1, map.live.count * 3)) < 4 && peak < 40 ? calm + 1 : 0
         guard peak > 1 else { settled = true; return }
         publish(map)
     }
@@ -420,21 +520,24 @@ final class DYAmbientEngine: @unchecked Sendable {
         var data = Data(count: n * 4)
         data.withUnsafeMutableBytes { raw in
             let px = raw.bindMemory(to: UInt32.self)
-            map.live.withUnsafeBufferPointer { live in map.alpha.withUnsafeBufferPointer { alpha in shown.withUnsafeBufferPointer { now in
+            map.live.withUnsafeBufferPointer { live in map.alpha.withUnsafeBufferPointer { alpha in map.dither.withUnsafeBufferPointer { dither in shown.withUnsafeBufferPointer { now in
                 for at in live {
-                    let i = Int(at), a = alpha[i]
-                    let b = UInt32(now[i * 3] * a + 0.5), g = UInt32(now[i * 3 + 1] * a + 0.5), r = UInt32(now[i * 3 + 2] * a + 0.5)
-                    px[i] = UInt32(a * 255 + 0.5) << 24 | r << 16 | g << 8 | b
+                    let i = Int(at), a = alpha[i], n = dither[i] + 0.5, full = a * 255
+                    func byte(_ v: Float) -> UInt32 { UInt32(max(0, min(full, v * a + n))) }
+                    px[i] = UInt32(full + 0.5) << 24 | byte(now[i * 3 + 2]) << 16 | byte(now[i * 3 + 1]) << 8 | byte(now[i * 3])
                 }
-            } } }
+            } } } }
         }
-        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-        guard let provider = CGDataProvider(data: data as CFData),
-              let image = CGImage(width: map.width, height: map.height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: map.width * 4,
-                                  space: colorSpace, bitmapInfo: info, provider: provider, decode: nil,
-                                  shouldInterpolate: true, intent: .defaultIntent) else { return }
+        guard let provider = CGDataProvider(data: data as CFData) else { return }
+        func image(_ alpha: CGImageAlphaInfo) -> CGImage? {
+            CGImage(width: map.width, height: map.height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: map.width * 4,
+                    space: colorSpace, bitmapInfo: CGBitmapInfo(rawValue: alpha.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+                    provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        }
+        // 同一份像素，留边那几条当不透明的用
+        guard let clear = image(.premultipliedFirst), let solid = image(.noneSkipFirst) else { return }
         let strips = map.strips, page = page, video = video
-        DispatchQueue.main.async { [weak self] in self?.onImage?(image, strips, page, video) }
+        DispatchQueue.main.async { [weak self] in self?.onImage?(clear, solid, strips, page, video) }
     }
 }
 
@@ -509,7 +612,7 @@ struct DYAmbientLight: UIViewRepresentable {
 final class DYAmbientLightView: UIView {
     private let engine: DYAmbientEngine
     private var layers: [CALayer] = []
-    private var laidOut: [CGRect] = []
+    private var laidOut: [DYAmbientMap.Strip] = []
     private var laidPage = CGSize.zero
     private var laidVideo = CGRect.zero
     private var fadesIn = false
@@ -524,10 +627,10 @@ final class DYAmbientLightView: UIView {
         self.engine = engine
         super.init(frame: .zero)
         isUserInteractionEnabled = false
-        engine.onImage = { [weak self] image, strips, page, video in
+        engine.onImage = { [weak self] clear, solid, strips, page, video in
             // 画面已经挪走了，后台才算完的旧位置图不要
             guard let self, !Self.moved(video, self.video) else { return }
-            self.show(image, strips, page)
+            self.show(clear, solid, strips, page)
         }
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(left), name: UIApplication.didEnterBackgroundNotification, object: nil)
@@ -547,20 +650,21 @@ final class DYAmbientLightView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         // 开合评论时画面换了位置：旧图对不上，先撤掉，新的算好再淡入
-        if Self.moved(video, laidVideo), layers.contains(where: { $0.contents != nil }) { show(nil, [], bounds.size); fadesIn = true }
+        if Self.moved(video, laidVideo), layers.contains(where: { $0.contents != nil }) { show(nil, nil, [], bounds.size); fadesIn = true }
         laidVideo = video
         engine.place(page: bounds.size, video: video)
-        if DYAmbientMap.gaps(page: bounds.size, video: video) == .zero { show(nil, [], bounds.size) }
+        if DYAmbientMap.gaps(page: bounds.size, video: video) == .zero { show(nil, nil, [], bounds.size) }
     }
 
-    private func show(_ image: CGImage?, _ strips: [CGRect], _ page: CGSize) {
+    private func show(_ clear: CGImage?, _ solid: CGImage?, _ strips: [DYAmbientMap.Strip], _ page: CGSize) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if strips != laidOut || page != laidPage {
             laidOut = strips; laidPage = page
             layers.forEach { $0.removeFromSuperlayer() }
-            layers = strips.map { r in
-                let l = CALayer()
+            layers = strips.map { strip in
+                let l = CALayer(), r = strip.rect
+                l.isOpaque = strip.solid
                 l.frame = r
                 l.contentsRect = CGRect(x: r.minX / page.width, y: r.minY / page.height, width: r.width / page.width, height: r.height / page.height)
                 l.contentsGravity = .resize
@@ -569,9 +673,9 @@ final class DYAmbientLightView: UIView {
                 return l
             }
         }
-        for l in layers { l.contents = image }
+        for (l, strip) in zip(layers, strips) { l.contents = strip.solid ? solid : clear }
         CATransaction.commit()
-        if fadesIn, image != nil {
+        if fadesIn, clear != nil {
             fadesIn = false
             let fade = CABasicAnimation(keyPath: "opacity")
             fade.fromValue = 0; fade.duration = 0.12
@@ -580,7 +684,7 @@ final class DYAmbientLightView: UIView {
     }
 }
 
-/// 直播间整页的留边。取色靠截 96px 宽的小图，每 1.5 秒一次；铺满、滑走、切后台、低电量、发热都不截
+/// 直播间整页的留边。取色靠截 96px 宽的小图，画面在变每秒一次，没怎么变两秒一次；铺满、滑走、切后台、低电量、发热都不截
 struct DYLiveStageLight: View {
     @ObservedObject var model: DYLiveModel
     let cover: URL?
@@ -597,11 +701,12 @@ struct DYLiveStageLight: View {
                     guard running, gaps, phase == .active else { return }
                     while !Task.isCancelled {
                         let info = ProcessInfo.processInfo
+                        var moving = true
                         if !info.isLowPowerModeEnabled, info.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue,
                            let image = await model.ambientFrame(), !Task.isCancelled {
-                            model.ambient.follow(image)
+                            moving = await model.ambient.follow(image)
                         }
-                        try? await Task.sleep(for: .milliseconds(1500))
+                        try? await Task.sleep(for: .milliseconds(moving ? 1000 : 2000))
                     }
                 }
         }
