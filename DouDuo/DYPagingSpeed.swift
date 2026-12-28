@@ -465,6 +465,8 @@ final class DYPagingDelegate: NSObject, UIScrollViewDelegate {
             DYSwipeProbe.lift(); DYSwipeProbe.mark("lift(\(id.suffix(4)))")
             // 抬手那一刻统一撤出声权：旧页立刻静音，目标页提交前也不许出声（预热照常，只是不出声）
             if let from = currentID() { DDAudioFloor.revoke(from: from, to: id) }
+            // 甩得快时移动只报一两次，noteIntent 等不到：松手确定要过去了就连，比停住早约 0.2 秒
+            MainActor.assumeIsolated { DYFeedLiveWarm.shared.intent(to: id) }
         } else {
             DYLiveModel.log("DDSWIPESKIP target=\(targetID?.suffix(4) ?? "-") cur=\(currentID()?.suffix(4) ?? "-")")
             // 弹回原页（没拖够 / 下一条未就绪被拦 / 连划时甩回原页）：明确的取消事件，权还给原页

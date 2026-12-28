@@ -25,6 +25,46 @@ extension DYAweme.FeedLive {
     }
 }
 
+/// 推荐里只有慢线路的直播：用进房接口换成 H.264 FLV（直播频道同一个办法，见 DYLiveH264Upgrade）。
+/// 趁它还在排队时换，划到时不用等
+enum DYFeedLiveUpgrade {
+    static func install() {
+        DYFeedModel.upgradeLive = { item in
+            guard var live = item.live, !live.webRid.isEmpty,
+                  let s = await DYLiveEnterClient.streams(webRid: live.webRid), s.id == live.roomID, !s.flv.isEmpty else { return nil }
+            live.flv = s.flv
+            if !s.hls.isEmpty { live.hls = s.hls }
+            live.def = s.def ?? live.def
+            var better = item
+            better.live = live
+            return better
+        }
+    }
+}
+
+#if DEBUG
+/// 没登录时推荐里不出直播：DOUDUO_FEED_LIVES=每页几个，从 Documents/feed-lives.json（[FeedLive]）取公开直播间混进去，
+/// 用来在模拟器里量扎堆和起播
+@MainActor
+enum DYFeedLiveFixture {
+    private static var rooms: [DYAweme.FeedLive] = {
+        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("feed-lives.json")
+        return (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode([DYAweme.FeedLive].self, from: $0) } ?? []
+    }()
+
+    static func mix(into items: [DYAweme], page: Int) -> [DYAweme] {
+        guard let n = ProcessInfo.processInfo.environment["DOUDUO_FEED_LIVES"].flatMap(Int.init), n > 0 else { return items }
+        let picked = rooms.prefix(n)
+        rooms.removeFirst(picked.count)
+        return picked.map { r in
+            DYAweme(id: "live_" + r.roomID, desc: r.title, width: 1080, height: 1920, duration: 0, play: nil, cover: r.cover, images: [],
+                    author: .init(name: r.owner, avatar: r.avatar, secUid: nil), stats: .init(digg: 0, comment: 0, collect: 0, share: 0),
+                    music: "", userDigged: nil, isCollect: nil, live: r)
+        } + items
+    }
+}
+#endif
+
 /// 推荐流里的直播间
 /// 刷到就直接放直播画面（静音跟随全局），没出画前先铺封面；下方居中一颗「点击进入直播间」，
 /// 左下角「直播中」+ 主播名 + 标题。点按钮 / 点画面进入完整直播间（弹幕、商品都在那边）。
@@ -92,6 +132,7 @@ struct DYFeedLivePage: View {
                     stallRetries = 0
                     guard shownAt > 0 else { return }
                     DYLiveModel.log("DDFEEDLIVE firstframe room=\(live.roomID.suffix(6)) wait=\(Int((CACurrentMediaTime() - shownAt) * 1000))ms src=\(sourceIndex) warm=\(warm != nil)")
+                    noteShown(since: shownAt)
                     shownAt = 0
                 }
                 .id(warm?.roomID ?? "cold")
@@ -400,6 +441,21 @@ struct DYFeedLivePage: View {
         player.play(url: s.url, headers: DYMedia.liveHeaders, cachingMs: s.cacheMS)
         Self.traceAudio(player, room: live.roomID, tag: "cold")
         armStallWatch(player)
+    }
+
+    /// firstframe 只是知道了画面尺寸，真显示出第一帧还要再等一点。看 VLC 显示了几帧，记真正看到画面的时间
+    private func noteShown(since t0: CFTimeInterval) {
+        let c = warm?.controller ?? player, isWarm = warm != nil, id = live.roomID
+        Task { @MainActor [weak c] in
+            while CACurrentMediaTime() - t0 < 10 {
+                guard let c, started, isCurrent else { return }
+                if (c.mediaPlayer.media?.statistics.displayedPictures ?? 0) > 0 {
+                    DYLiveModel.log("DDFEEDLIVE shown room=\(id.suffix(6)) wait=\(Int((CACurrentMediaTime() - t0) * 1000))ms warm=\(isWarm)")
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(30))
+            }
+        }
     }
 
     private func armStallWatch(_ c: VLCPlayerController) {

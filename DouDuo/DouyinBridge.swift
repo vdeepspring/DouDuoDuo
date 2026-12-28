@@ -463,7 +463,11 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
         if let mix = p.mix { DYLiveModel.log("DDFEEDMIX idx=\(refreshIndex) \(mix)") }
         guard p.status == 200 else { throw DYError.blocked("HTTP \(p.status)") }
         if p.items.isEmpty, let m = p.msg, !m.isEmpty { throw DYError.blocked(m) }
+        #if DEBUG
+        return (DYFeedLiveFixture.mix(into: p.items, page: refreshIndex), p.hasMore)
+        #else
         return (p.items, p.hasMore)
+        #endif
     }
 
     /// 真点赞 / 取消喜欢（网页签名 SDK 或原生票据签名，禁止静默吞掉 200 空回执）

@@ -79,15 +79,17 @@ final class DYFeedLiveWarm {
     /// 按当前条更新：下一条是直播 → 预热它；否则把已有的预热停掉。
     /// ⚠️ 预热的正好是当前条（刚划到这间直播）时不能停：页面马上要接过去。
     /// 上一版在这里把它停了，导致一次都没接上。
-    func update(current: DYAweme?, next: DYAweme?) {
+    func update(current: DYAweme?, next: DYAweme?, upcoming: ArraySlice<DYAweme> = []) {
         if Self.plain {
+            soon = upcoming.filter { $0.live != nil }
             prefetchStats(next: next)
-            // 看视频时不连下一间直播，只记住它；手指开始往它那边划才连（见 intent）
-            if let w = warm, w.roomID == current?.live?.roomID { armed = nil; return }
+            // 记住下一间：Wi-Fi 下当前视频播稳后就静音连上（见 connectAhead）；用流量时等手指往它那边划才连（见 intent）
+            if let w = warm, w.roomID == current?.live?.roomID { armed = nil; aheadTask?.cancel(); return }
             armed = next?.live != nil ? next : nil
             // 正在往这间划（列表中途刷新也会走到这里）：别断，交给时限或回弹去收
             if let w = warm, w.roomID == next?.live?.roomID { return }
             release(reason: "moved")
+            connectAhead(after: current?.id)
             return
         }
         if let w = warm, w.roomID == current?.live?.roomID { return }
@@ -97,15 +99,53 @@ final class DYFeedLiveWarm {
         begin(live, cap: Self.maxWarm)
     }
 
-    /// 下一条是直播时记住它，手指往它那边划才开始连
+    /// 下一条是直播时记住它
     private var armed: DYAweme?
+    /// 后面几条里的直播：连着快划时中间那几条不会停稳，等停稳再记就来不及了
+    private var soon: [DYAweme] = []
+    private var aheadTask: Task<Void, Never>?
+    /// 在哪条视频上提前连过哪一间：同一条上只连一次，到时限断了不反复连
+    private var aheadKey = ""
+    /// 现在这一路是提前连的（不是手指划动才连的）
+    private var warmIsAhead = false
+    /// 当前视频先播这么久再连，不跟它抢起播
+    static let aheadDelay: TimeInterval = 1.2
+    /// 提前连上最多挂这么久。停在长视频上不一直白下，断了以后划动时再连
+    static let aheadWarm: TimeInterval = 20
+
+    /// 流量下、发热、VLC 停播有积压时都不提前连
+    private static var aheadAllowed: Bool {
+        DYFeedExtras.liveEnabled && !DYStream.saving && !DYNetPath.shared.cellular
+            && VLCPlayerCensus.releaseBacklog < 2 && !DYThreadGuard.pressured
+            && ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
+            && DDPlayback.shared.appIsActive && !DDPlayback.shared.coverHold
+    }
+
+    private func connectAhead(after current: String?) {
+        guard let current, let next = armed, let live = next.live else { aheadTask?.cancel(); aheadKey = ""; return }
+        let key = current + "|" + live.roomID
+        guard key != aheadKey else { return }   // 列表变长也会走到这里，别重新计时
+        aheadTask?.cancel()
+        aheadKey = key
+        aheadTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(Self.aheadDelay)) } catch { return }
+            guard let self, self.armed?.id == next.id, self.warm == nil, Self.aheadAllowed,
+                  !DYLiveEnterClient.isEnded(webRid: live.webRid) else { return }
+            self.begin(live, cap: Self.aheadWarm)
+            self.warmIsAhead = true
+            DYLiveModel.log("DDLIVEWARM ahead room=\(live.roomID.suffix(6))")
+        }
+    }
     /// 划动意图连上后，这么久还没划过去就断开（弹回 / 犹豫）
     static let intentWarm: TimeInterval = 3
 
     /// 手指刚开始往下一条划：下一条正好是记住的直播，就趁划动这段时间先连上。
     /// 松手停住时页面直接接过去；没划过去（弹回）就断开，只花了这零点几秒的流量。
     func intent(to id: String) {
-        guard Self.plain, let a = armed, a.id == id, let live = a.live, warm?.roomID != live.roomID,
+        // 已经提前连上了：重新计时，别正好在划过去的半路断掉
+        let target = armed?.id == id ? armed : soon.first { $0.id == id }
+        if let w = warm, w.roomID == target?.live?.roomID { keep(for: Self.intentWarm); return }
+        guard Self.plain, let a = target, let live = a.live, warm?.roomID != live.roomID,
               !DYLiveEnterClient.isEnded(webRid: live.webRid),
               DYFeedExtras.liveEnabled, !DYStream.saving,
               VLCPlayerCensus.releaseBacklog < 2, !DYThreadGuard.pressured else { return }
@@ -117,6 +157,9 @@ final class DYFeedLiveWarm {
     /// 划动回弹：连了但没划过去，立刻断开
     func intentCancelled() {
         guard Self.plain, warm != nil else { return }
+        // 提前连上的那一路留着，弹回来多半还会再划
+        let left = Self.aheadWarm - (CACurrentMediaTime() - startedAt)
+        if warmIsAhead, left > 0 { keep(for: left); return }
         release(reason: "bounce")
     }
 
@@ -138,6 +181,7 @@ final class DYFeedLiveWarm {
         c.play(url: s.url, headers: DYMedia.liveHeaders, cachingMs: s.cacheMS)
         c.mediaPlayer.audio?.volume = 0
         warm = Handle(roomID: live.roomID, controller: c, view: v)
+        warmIsAhead = false
         startedAt = CACurrentMediaTime()
         DYLiveModel.log("DDLIVEWARM start room=\(live.roomID.suffix(6)) q=\(s.quality) flv=\(s.isFLV)")
         muteKeeper?.cancel()
@@ -154,6 +198,10 @@ final class DYFeedLiveWarm {
                 try? await Task.sleep(for: .milliseconds(fast ? 30 : 200))
             }
         }
+        keep(for: limit)
+    }
+
+    private func keep(for limit: TimeInterval) {
         cap?.cancel()
         cap = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(limit))
@@ -176,6 +224,8 @@ final class DYFeedLiveWarm {
     }
 
     func release(reason: String) {
+        // 退后台、离线、线程吃紧：排着的也别连了，回来重新算。换条时不能动它：刚排上的会被自己取消
+        if ["background", "offline", "threads"].contains(reason) { aheadTask?.cancel(); aheadKey = "" }
         cap?.cancel(); cap = nil
         muteKeeper?.cancel(); muteKeeper = nil
         guard let h = warm else { return }

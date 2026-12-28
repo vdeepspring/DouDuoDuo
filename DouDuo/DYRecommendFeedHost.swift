@@ -166,8 +166,15 @@ extension DYRecommendFeedHost {
             DYFeedRelated.shared.weave(into: feed, current: i)
             DYFeedGallery.shared.weave(into: feed, current: i)
             preloader.update(feed.items, current: i)
+            warmLive(at: i)
             finishWaiting()
         }
+    }
+
+    /// 下一条是直播：先在后台连上（划到就有画面）。列表变长时也要重算，不然它不知道后面新来了直播
+    private func warmLive(at i: Int) {
+        DYFeedLiveWarm.shared.update(current: feed.items[i], next: feed.items.indices.contains(i + 1) ? feed.items[i + 1] : nil,
+                                     upcoming: feed.items.dropFirst(i + 1).prefix(6))
     }
 
     /// 在最后一条上往下划：以前只弹回来，看着像划不动。提示正在找，马上催一轮，找到就替用户划过去
@@ -183,7 +190,7 @@ extension DYRecommendFeedHost {
         Task {
             let added = await feed.loadMore(bridge)
             // 这一轮没找到：说一声，不让提示一直挂着；定时补货还在继续，40 秒内找到照样替他划
-            guard added == 0, feed.awaitingAfter == id, currentID == id else { return }
+            guard added == 0, feed.awaitingAfter == id, currentID == id, !feed.placeSpareLive() else { return }
             showToast(feed.strict ? "暂时没找到符合条件的，还在继续找" : "暂时没有更多了，还在继续加载")
         }
     }
@@ -423,8 +430,7 @@ extension DYRecommendFeedHost {
         guard !refreshing, let i = currentIndex else { return }
         preloader.update(feed.items, current: i, localOnly: feed.offlinePlayback)
         guard !feed.offlinePlayback else { DYFeedLiveWarm.shared.release(reason: "offline"); return }
-        // 下一条是直播：先在后台连上（划到就有画面）
-        DYFeedLiveWarm.shared.update(current: feed.items[i], next: feed.items.indices.contains(i + 1) ? feed.items[i + 1] : nil)
+        warmLive(at: i)
         // 不再预解首帧：界面已不用首帧图顶替，省 CPU 和解码
         let curID = feed.items[i].id
         let ahead = Array(feed.items.dropFirst(i + 1))
@@ -468,8 +474,9 @@ extension DYRecommendFeedHost {
         DYLiveModel.log("DDREFILL reason=\(reason) n=\(feed.items.count) at=\(i)")
         Task {
             let epoch = feed.offlineEpoch
-            let added = await feed.loadMore(bridge, background: true)
+            var added = await feed.loadMore(bridge, background: true)
             guard !feed.offlinePlayback, epoch == feed.offlineEpoch else { return }
+            if added == 0, let j = currentIndex, j == feed.items.count - 1, feed.placeSpareLive() { added = 1 }
             feed.noteRefill(added: added)
             if currentID == nil { currentID = feed.items.first?.id; scrollID = currentID }
             if added > 0 { focusCurrent() }
@@ -482,6 +489,7 @@ extension DYRecommendFeedHost {
     func topUp() {
         guard initialized, !refreshing, !feed.offlinePlayback, !feed.loading, tab == .recommend,
               DDPlayback.shared.appIsActive, !DDPlayback.shared.coverHold, let i = currentIndex else { return }
+        feed.dropStaleLives(after: i)
         let left = feed.items.count - i - 1
         guard left >= 2, left < feed.upcomingTarget,
               Date() >= feed.nextTopUp, Date().timeIntervalSince(lastFeedPull) > 2 else { return }

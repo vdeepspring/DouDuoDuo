@@ -124,6 +124,60 @@ final class DYFeedModel: ObservableObject {
         return since + (since == items.count ? Self.galleryGap / 2 : 0) >= Self.galleryGap
     }
 
+    /// 直播的规矩：两个之间至少隔 liveGap 条别的。直播没有时长，筛短视频、筛竖屏都拦不住它，
+    /// 不隔开的话筛得越严越扎堆（真机日志里一半以上是紧挨着的，最多连着 14 个）
+    nonisolated static let liveGap = 8
+    /// 排队超过这么久就不要了：多半已经下播
+    nonisolated static let liveLife: TimeInterval = 600
+    /// 候选池里最多存几个，多了丢最早的
+    nonisolated static let liveStockCap = 3
+    /// 每个直播什么时候拿到的
+    private var liveArrived: [String: Date] = [:]
+    /// 只有慢线路（H.265 的 HLS，起播 2–7 秒，有的一直不出画）的直播去换 H.264 FLV，换不到回 nil。启动时注入
+    nonisolated(unsafe) static var upgradeLive: @Sendable (DYAweme) async -> DYAweme? = { _ in nil }
+
+    /// 列表末尾能不能接一个直播。还没有过直播时不用等满一轮
+    var liveDue: Bool {
+        let since = items.reversed().prefix { $0.live == nil }.count
+        return since + (since == items.count ? Self.liveGap / 2 : 0) >= Self.liveGap
+    }
+    nonisolated static func liveIsFast(_ a: DYAweme) -> Bool { a.live.map { !$0.flv.isEmpty } ?? true }
+    private func liveExpired(_ a: DYAweme, _ now: Date) -> Bool {
+        a.live != nil && now.timeIntervalSince(liveArrived[a.id] ?? .distantPast) > Self.liveLife
+    }
+
+    /// 新拿到的直播记下时间；线路慢的先去换，换到了才有资格排进列表
+    func noteLives(_ fresh: [DYAweme], now: Date = Date()) {
+        for a in fresh where a.live != nil {
+            liveArrived[a.id] = now
+            guard !Self.liveIsFast(a) else { continue }
+            Task { [weak self] in
+                let better = await Self.upgradeLive(a)
+                guard let self, let i = self.pool.firstIndex(where: { $0.id == a.id }) else { return }
+                if let better, Self.liveIsFast(better) { self.pool[i] = better } else { self.pool.remove(at: i) }
+                DYLiveModel.log("DDLIVEQUEUE upgrade room=\(a.id.suffix(6)) ok=\(better != nil ? 1 : 0)")
+            }
+        }
+    }
+
+    /// 已经排进列表、但等太久的直播拿掉。正在看的和紧接着的那条不动
+    func dropStaleLives(after index: Int, now: Date = Date()) {
+        guard index + 2 < items.count, items[(index + 2)...].contains(where: { liveExpired($0, now) }) else { return }
+        let before = items.count
+        items = items.enumerated().filter { $0.offset < index + 2 || !liveExpired($0.element, now) }.map(\.element)
+        DYLiveModel.log("DDLIVEQUEUE stale=\(before - items.count)")
+    }
+
+    /// 后面一条视频都没有了：放一个直播顶上，总比划不动好。上一条已经是直播就算了，不然又连成一串
+    @discardableResult
+    func placeSpareLive(now: Date = Date()) -> Bool {
+        guard items.last?.live == nil,
+              let i = pool.firstIndex(where: { $0.live != nil && Self.liveIsFast($0) && !liveExpired($0, now) && fits($0) }) else { return false }
+        items.append(pool.remove(at: i))
+        DYLiveModel.log("DDLIVEQUEUE spare")
+        return true
+    }
+
     /// 方向合不合适：只放竖屏 / 只放横屏时用，其余都行
     func fits(_ a: DYAweme) -> Bool {
         portraitOnlyActive ? Self.fitsPortrait(a) : landscapeOnlyActive ? !Self.isPortrait(a) : true
@@ -132,12 +186,14 @@ final class DYFeedModel: ObservableObject {
     /// 从候选池往列表里排最多 maxN 条，保持推荐原顺序；没轮到的图文留在池里；只放竖屏 / 只放横屏时不合适的留在池里，
     /// 换个方向拿还能用
     @discardableResult
-    func fill(_ maxN: Int) -> Int {
-        pool = allowedRecommendations(pool)
+    func fill(_ maxN: Int, now: Date = Date()) -> Int {
+        pool = allowedRecommendations(pool).filter { !liveExpired($0, now) }
         var n = 0
         while n < maxN {
-            let due = galleryDue
-            guard let i = pool.firstIndex(where: { fits($0) && (due || $0.images.isEmpty) }) else { break }
+            let due = galleryDue, live = liveDue
+            guard let i = pool.firstIndex(where: {
+                fits($0) && (due || $0.images.isEmpty) && ($0.live == nil || live && Self.liveIsFast($0))
+            }) else { break }
             items.append(pool.remove(at: i)); n += 1
         }
         return n
@@ -193,6 +249,12 @@ final class DYFeedModel: ObservableObject {
         pool.removeAll { a in
             guard extra > 0, !a.images.isEmpty else { return false }
             extra -= 1
+            return true
+        }
+        var spare = pool.filter { $0.live != nil }.count - Self.liveStockCap
+        pool.removeAll { a in
+            guard spare > 0, a.live != nil else { return false }
+            spare -= 1
             return true
         }
         // 超上限：先丢当前用得少的那一类里最早的（横屏限定丢竖屏；竖着看丢横屏，接口横屏本来就多）
@@ -316,13 +378,15 @@ final class DYFeedModel: ObservableObject {
                         if a.userDigged == 1 { liked.insert(a.id) }
                         if a.isCollect == 1 { collected.insert(a.id) }
                     }
+                    noteLives(fresh)
                     pool.append(contentsOf: fresh)
                     added += fill(want - added)
                 }
                 if emptyPages >= 3 { break }
             }
+            if items.isEmpty, placeSpareLive() { added = 1 }
             if added == 0, !background, portraitOnlyActive, !items.isEmpty { onPortraitShortage?() }
-            DYLiveModel.log("DDMIX added=\(added) pages=\(pages) pool=\(pool.count) galleries=\(pool.filter { !$0.images.isEmpty }.count) landscapeOnly=\(landscapeOnlyActive) wide=\(screenWide) recent=\(items.suffix(20).filter(Self.isPortrait).count)/\(min(20, items.count))")
+            DYLiveModel.log("DDMIX added=\(added) pages=\(pages) pool=\(pool.count) lives=\(pool.filter { $0.live != nil }.count) galleries=\(pool.filter { !$0.images.isEmpty }.count) landscapeOnly=\(landscapeOnlyActive) wide=\(screenWide) recent=\(items.suffix(20).filter(Self.isPortrait).count)/\(min(20, items.count))")
             error = (items.isEmpty && added == 0) ? (DYHashtagFilter(rawValue: defaults.string(forKey: DYHashtagFilter.storageKey) ?? "").tags.isEmpty
                 ? (portraitOnlyActive ? "暂时没刷到竖屏视频，可稍后重试，或在设置里关掉「竖屏时只放竖屏视频」"
                     : defaults.integer(forKey: "douyin_short_only_v1") > 0 ? "这几页没有符合时长的短视频，可稍后重试或在设置里放宽时长"
@@ -348,5 +412,5 @@ final class DYFeedModel: ObservableObject {
         return Array(gone)
     }
 
-    func reset() { offlineEpoch += 1; handoffCurrentID = nil; items = []; error = nil; pool = []; resetTopUp() }
+    func reset() { offlineEpoch += 1; handoffCurrentID = nil; items = []; error = nil; pool = []; liveArrived = [:]; resetTopUp() }
 }

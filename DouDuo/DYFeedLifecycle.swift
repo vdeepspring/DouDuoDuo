@@ -92,6 +92,7 @@ struct DYFeedLifecycle<Host: DYRecommendFeedHost>: ViewModifier {
                 await host.updateOfflineFeed(true)
                 if feed.offlinePlayback { return }
             }
+            DYFeedLiveUpgrade.install()
             // 秒开：先播上次缓存好、还没看过的；连接抖音 / 拉推荐在后台接着往后补（两套界面共用 DYFeedModel.restoreForLaunch）
             let handedOff = handoffID.map { id in feed.items.contains { $0.id == id } } ?? false
             if handedOff, let id = handoffID {
