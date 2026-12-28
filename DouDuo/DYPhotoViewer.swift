@@ -81,10 +81,9 @@ final class DYPhotoPagerController: UIViewController, UIPageViewControllerDataSo
         pager.delegate = self
         if let first = page(at: index) { pager.setViewControllers([first], direction: .forward, animated: false) }
 
-        var cfg = UIButton.Configuration.filled()
+        var cfg = UIButton.Configuration.glass()
         cfg.image = UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
         cfg.baseForegroundColor = .white
-        cfg.baseBackgroundColor = UIColor.black.withAlphaComponent(0.45)
         cfg.cornerStyle = .capsule
         closeButton.configuration = cfg
         closeButton.accessibilityLabel = "关闭"

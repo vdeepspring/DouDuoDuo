@@ -294,8 +294,7 @@ struct DYFeedLivePage: View {
             .font(.subheadline)
             .foregroundStyle(fg)
             .padding(.horizontal, 16).padding(.vertical, 8)
-            .background(Capsule().fill(.black.opacity(0.28)))
-            .overlay(Capsule().stroke(fg.opacity(0.25), lineWidth: 0.5))
+            .ddMediaGlassCapsule()
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("douyin.feed.live.enter")

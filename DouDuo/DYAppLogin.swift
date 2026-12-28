@@ -123,7 +123,7 @@ struct DYAppLoginScreen: View {
                 Group { if page.busy { ProgressView() } else { Text("登录").bold() } }
                     .frame(maxWidth: .infinity).padding(.vertical, 8)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.glassProminent)
             .disabled(digits(phone).count != 11 || digits(code).count < 4 || page.busy)
             .accessibilityIdentifier("douyin.login.submit")
         }
@@ -143,7 +143,7 @@ struct DYAppLoginScreen: View {
                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     .accessibilityIdentifier("douyin.login.qr.hint")
                 Button("刷新二维码", systemImage: "arrow.clockwise") { page.showQR(refresh: true) }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.glass)
             } else {
                 ProgressView("正在取二维码…").frame(height: 240)
             }

@@ -152,7 +152,8 @@ struct DYLiveLandscapeButton: View {
                 .font(bare ? .title3.weight(.medium) : .dyMediaName).dyMediaTypeLimit()
                 .foregroundStyle(tint)
                 .frame(width: 34, height: 34)
-                .background(Circle().fill(.black.opacity(bare ? 0 : 0.28)))
+                .glassEffect(bare ? .identity : .regular.interactive(), in: .circle)
+                .environment(\.colorScheme, .dark)
                 .frame(width: bare ? 44 : 40, height: 44)
                 .contentShape(Rectangle())
         }

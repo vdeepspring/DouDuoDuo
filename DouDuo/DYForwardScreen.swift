@@ -116,7 +116,7 @@ struct DYForwardScreen: View {
                                 showContacts = false
                                 if selected?.id != contact.id { selectRecipient(contact) }
                             }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.glassProminent)
                             .tint(theme.status.danger.color(for: scheme))
                             .accessibilityIdentifier("douyin.forward.search.send.\(contact.id)")
                         }

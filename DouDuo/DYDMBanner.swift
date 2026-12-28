@@ -535,9 +535,7 @@ struct DYDMBannerCard: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
             .frame(maxWidth: 340)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 0.5))
-            .shadow(color: .black.opacity(reduceMotion ? 0 : 0.28), radius: reduceMotion ? 0 : 16, y: 8)
+            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 18))
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white)

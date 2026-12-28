@@ -241,7 +241,7 @@ struct DYLiveRoomPage: View {
                     VStack(spacing: 12) {
                         if let error = model.playbackError {
                             Text(error).font(.footnote).multilineTextAlignment(.center)
-                            Button("重试", action: model.retry).buttonStyle(.bordered)
+                            Button("重试", action: model.retry).buttonStyle(.glass)
                         } else {
                             ProgressView().tint(foreground)
                             // 已经垫着这一间的真实画面时不再写「连接直播…」，看起来就是马上要动的画面
@@ -358,8 +358,7 @@ struct DYLiveRoomPage: View {
                             }
                             .font(.subheadline)
                             .padding(.horizontal, 16).padding(.vertical, 8)
-                            .background(Capsule().fill(.black.opacity(0.28)))
-                            .overlay(Capsule().stroke(foreground.opacity(0.25), lineWidth: 0.5))
+                            .ddMediaGlassCapsule()
                         }
                         .buttonStyle(.plain)
                         .frame(maxWidth: .infinity)
@@ -712,7 +711,7 @@ struct DYLiveRoomPage: View {
                         }
                         .font(.caption.weight(.semibold)).foregroundStyle(.white)
                         .padding(.horizontal, 12).frame(height: 28)
-                        .background(Capsule().fill(theme.status.danger.color(for: scheme)))
+                        .ddTintedGlassCapsule(theme.status.danger.color(for: scheme))
                     }
                     .buttonStyle(.plain)
                     .disabled(followBusy)

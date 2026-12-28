@@ -413,7 +413,7 @@ struct DYImageGallery: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 16)
                         .frame(minHeight: 44)
-                        .background(.black.opacity(0.5), in: .capsule)
+                        .ddMediaGlassCapsule()
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("douyin.gallery.retry")

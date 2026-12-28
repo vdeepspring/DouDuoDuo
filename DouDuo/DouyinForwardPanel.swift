@@ -173,7 +173,7 @@ struct DYNativeForwardPanel: View {
     @ViewBuilder private var people: some View {
         if let onLogin {
             Button("登录抖音", action: onLogin)
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.glassProminent)
                 .buttonBorderShape(.capsule)
                 .controlSize(.large)
                 .tint(Color(red: 1, green: 0.17, blue: 0.33))
@@ -234,7 +234,7 @@ struct DYNativeForwardPanel: View {
                 .accessibilityIdentifier("douyin.forward.contact.\(contact.id)")
             }
             if let onMore {
-                Button(action: onMore) { tile("更多", lines: 1) { symbol("magnifyingglass") } }
+                Button(action: onMore) { tile("更多", lines: 1) { glassSymbol("magnifyingglass") } }
                     .buttonStyle(.plain)
                     .accessibilityLabel("更多朋友，搜索")
                     .accessibilityIdentifier("douyin.forward.more")
@@ -245,7 +245,7 @@ struct DYNativeForwardPanel: View {
     private var actionRow: some View {
         row {
             ForEach(actions) { action in
-                Button { onAction(action.id) } label: { tile(action.title, lines: 2) { symbol(action.symbol) } }
+                Button { onAction(action.id) } label: { tile(action.title, lines: 2) { glassSymbol(action.symbol) } }
                     .buttonStyle(.plain)
                     .accessibilityLabel(action.title)
                     .accessibilityIdentifier("douyin.forward.action.\(action.id)")
@@ -256,11 +256,13 @@ struct DYNativeForwardPanel: View {
     /// 两排同一套尺寸，上下对齐，放不下就横着滑
     private func row<Items: View>(@ViewBuilder _ items: () -> Items) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: 0, content: items)
+            GlassEffectContainer(spacing: 0) { HStack(alignment: .top, spacing: 0, content: items) }
+                .ddGlassRowInset()
                 // 圆比格子窄，减掉两边的空才跟标题栏的关闭键左边对齐
                 .padding(.horizontal, max(0, inset - (itemWidth - circle) / 2))
         }
         .fixedSize(horizontal: false, vertical: true)
+        .ddGlassRowOutset()
     }
 
     private func tile<Icon: View>(_ title: String, lines: Int, @ViewBuilder icon: () -> Icon) -> some View {
@@ -278,6 +280,14 @@ struct DYNativeForwardPanel: View {
         .contentShape(Rectangle())
     }
 
+    private func glassSymbol(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.title3)
+            .frame(width: circle, height: circle)
+            .ddGlassCircle()
+    }
+
+    /// 没有头像时的占位，不是按钮，不用玻璃
     private func symbol(_ name: String) -> some View {
         Image(systemName: name)
             .font(.title3)

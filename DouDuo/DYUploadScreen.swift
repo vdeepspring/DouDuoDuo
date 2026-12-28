@@ -18,7 +18,7 @@ struct DYUploadScreen: View {
                     ContentUnavailableView {
                         Label("页面没加载出来", systemImage: "wifi.exclamationmark")
                     } description: { Text("检查一下网络再试") } actions: {
-                        Button("重试") { page.reload() }.buttonStyle(.borderedProminent)
+                        Button("重试") { page.reload() }.buttonStyle(.glassProminent)
                             .accessibilityIdentifier("douyin.upload.retry")
                     }
                     .background(Color.ddBackground)

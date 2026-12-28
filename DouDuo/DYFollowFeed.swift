@@ -55,17 +55,19 @@ struct DYFollowFeed: View {
                 VStack(spacing: 12) {
                     if let e = m.error {
                         Text(e).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        HStack {
-                            Button("重试") {
-                                m.reset(); currentID.wrappedValue = nil
-                                Task {
-                                    await m.loadMore()
-                                    currentID.wrappedValue = DYFollowFeedSelection.restored(preserved: nil, ids: m.items.map(\.id))
+                        GlassEffectContainer(spacing: 4) {
+                            HStack {
+                                Button("重试") {
+                                    m.reset(); currentID.wrappedValue = nil
+                                    Task {
+                                        await m.loadMore()
+                                        currentID.wrappedValue = DYFollowFeedSelection.restored(preserved: nil, ids: m.items.map(\.id))
+                                    }
                                 }
+                                    .buttonStyle(.glassProminent)
+                                    .tint(.pink)   // 首页的强调色是白的，不指定就成了白底白字
+                                Button("登录") { onLogin() }.buttonStyle(.glass)
                             }
-                                .buttonStyle(.borderedProminent)
-                                .tint(.pink)   // 首页的强调色是白的，不指定就成了白底白字
-                            Button("登录") { onLogin() }.buttonStyle(.bordered)
                         }
                     } else if m.loading || m.hasMore {
                         ProgressView().tint(.primary)

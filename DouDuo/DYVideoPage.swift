@@ -449,6 +449,7 @@ struct DYUpstreamVideoPage: View {
         } label: {
             Text("关注").font(.caption.weight(.semibold)).foregroundStyle(.white)
                 .padding(.horizontal, 12).frame(height: 24)
+                // 不用玻璃：每条视频都有这一颗，换成玻璃后换条次次掉一帧（模拟器 10 次里从 4 次变 10 次）
                 .background(theme.status.danger.color(for: scheme), in: .capsule)
                 .frame(minHeight: 44).contentShape(Rectangle())
         }

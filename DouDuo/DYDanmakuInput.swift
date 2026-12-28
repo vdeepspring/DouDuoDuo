@@ -89,18 +89,23 @@ struct DYDanmakuBar: View {
                 .background(Capsule().fill(.black.opacity(0.6)))
                 .accessibilityIdentifier("douyin.danmaku.input")
             Button(action: onSend) {
-                if model.sending { ProgressView().tint(.white) }
-                else { Text("发送").font(.subheadline.weight(.semibold)) }
+                Group {
+                    if model.sending { ProgressView().tint(.white) }
+                    else { Text("发送").font(.subheadline.weight(.semibold)) }
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 16).frame(minHeight: 40)
+                .ddTintedGlassCapsule(theme.accent.color(for: scheme))
             }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 16).frame(minHeight: 40)
-            .background(Capsule().fill(theme.accent.color(for: scheme)))
+            .buttonStyle(.plain)
             .disabled(model.draft.trimmingCharacters(in: .whitespaces).isEmpty || model.sending)
             .accessibilityIdentifier("douyin.danmaku.send")
             Button { model.showInput = false; focused.wrappedValue = false } label: {
-                Image(systemName: "xmark").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                    .frame(width: 36, height: 40)
+                Image(systemName: "xmark").font(.subheadline.weight(.semibold))
+                    .frame(width: 40, height: 40)
+                    .ddMediaGlassCircle()
             }
+            .buttonStyle(.plain)
             .accessibilityIdentifier("douyin.danmaku.close")
         }
         .padding(.horizontal, 12)

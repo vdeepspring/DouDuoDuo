@@ -244,12 +244,12 @@ private struct DYChatPhotoConfirm: View {
                 .clipShape(.rect(cornerRadius: 12))
             HStack(spacing: 12) {
                 Button(role: .cancel, action: onCancel) { Text("取消").frame(maxWidth: .infinity) }
-                    .buttonStyle(.bordered).controlSize(.large)
+                    .buttonStyle(.glass).controlSize(.large)
                     .disabled(sending)
                 Button(action: onSend) {
                     Group { if sending { ProgressView() } else { Text("发送") } }.frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent).controlSize(.large)
+                .buttonStyle(.glassProminent).controlSize(.large)
                 .disabled(sending)
                 .accessibilityIdentifier("douyin.messages.photo.send")
             }

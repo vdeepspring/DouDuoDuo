@@ -132,6 +132,20 @@ extension View {
     func ddMediaGlassCapsule() -> some View {
         ddGlassCapsule().environment(\.colorScheme, .dark)
     }
+
+    /// 分类 / 筛选小胶囊：选中的染一层色
+    func ddGlassChip(_ selected: Bool = false) -> some View {
+        glassEffect(selected ? .regular.tint(Color.primary.opacity(0.22)).interactive() : .regular.interactive(), in: .capsule)
+    }
+
+    /// 横滑的玻璃按钮：滚动区域会切掉玻璃的边和按下时的放大，内容上下留出余量。外面配 ddGlassRowOutset 抵消，版面不变
+    func ddGlassRowInset() -> some View { padding(.vertical, 6) }
+    func ddGlassRowOutset() -> some View { padding(.vertical, -6) }
+
+    /// 实色小按钮（关注、发送弹幕）：玻璃染成指定颜色
+    func ddTintedGlassCapsule(_ tint: Color) -> some View {
+        glassEffect(.regular.tint(tint).interactive(), in: .capsule)
+    }
 }
 
 struct GlassBackground: View {

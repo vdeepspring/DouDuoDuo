@@ -41,7 +41,7 @@ struct DYProductPill: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(Capsule().fill(.black.opacity(0.38)))
+            .ddMediaGlassCapsule()
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)

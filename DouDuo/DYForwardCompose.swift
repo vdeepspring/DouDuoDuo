@@ -68,7 +68,7 @@ struct DYForwardCompose: View {
             HStack(spacing: 12) {
                 Text(why).font(.subheadline).foregroundStyle(.themeTextSecondary)
                 Spacer(minLength: 0)
-                Button("重新加载", action: onRetry).buttonStyle(.bordered).buttonBorderShape(.capsule)
+                Button("重新加载", action: onRetry).buttonStyle(.glass).buttonBorderShape(.capsule)
             }
             .frame(minHeight: 48)
             .accessibilityIdentifier("douyin.forward.retry")

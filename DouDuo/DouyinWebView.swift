@@ -100,19 +100,19 @@ struct DouyinWebScreen: View {
                         .frame(maxWidth: .infinity)
                 }
                 // 左上角常驻「返回」：从作者主页 / 网页版一点就回原生页（原来藏在菜单里，找不到会以为回不去）
-                HStack(spacing: 8) {
-                    Button { dismiss() } label: {
-                        Label("返回", systemImage: "chevron.backward")
-                            .font(.headline)
-                            .foregroundStyle(theme.media.onMedia.color(for: scheme))
-                            .padding(.horizontal, 16).frame(minHeight: 40)
-                            .background(Capsule().fill(theme.media.chromeFill.color(for: scheme)))
+                GlassEffectContainer(spacing: 4) {
+                    HStack(spacing: 8) {
+                        Button { dismiss() } label: {
+                            Label("返回", systemImage: "chevron.backward")
+                                .font(.headline)
+                                .padding(.horizontal, 16).frame(minHeight: 40)
+                                .ddGlassCapsule()
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("douyin.web.back")
+                        handle
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("douyin.web.back")
-                    handle
                 }
-                .themeShadow(.floatingPanel)
                 .padding(.leading, 12)
                 .padding(.top, 4)
             }
@@ -144,9 +144,9 @@ struct DouyinWebScreen: View {
         } label: {
             Image(systemName: "ellipsis")
                 .font(.headline)
-                .foregroundStyle(theme.media.onMedia.color(for: scheme))
+                .foregroundStyle(Color.primary)   // 菜单会带上强调色，写死成黑 / 白
                 .frame(width: 40, height: 40)
-                .background(Circle().fill(theme.media.chromeFill.color(for: scheme)))
+                .ddGlassCircle()
         }
         .accessibilityLabel("抖音菜单")
     }

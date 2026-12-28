@@ -384,14 +384,16 @@ struct FlowTags: View {
     let tags: [String]
     let onTap: (String) -> Void
     var body: some View {
-        FlowLayout(spacing: 8) {
-            ForEach(tags, id: \.self) { t in
-                Button { onTap(t) } label: {
-                    Text(t).font(.subheadline).foregroundStyle(Color.primary)
-                        .padding(.horizontal, 12).padding(.vertical, 8)
-                        .background(Capsule().fill(Color.primary.opacity(0.12)))
+        GlassEffectContainer(spacing: 4) {
+            FlowLayout(spacing: 8) {
+                ForEach(tags, id: \.self) { t in
+                    Button { onTap(t) } label: {
+                        Text(t).font(.subheadline).foregroundStyle(Color.primary)
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .ddGlassChip()
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
         }
     }

@@ -439,19 +439,23 @@ struct DYSearchChips: View {
     @Binding var selected: String?
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                chip("全部", on: selected == nil) { selected = nil }
-                ForEach(words, id: \.self) { w in chip(w, on: selected == w) { selected = w } }
+            GlassEffectContainer(spacing: 4) {
+                HStack(spacing: 8) {
+                    chip("全部", on: selected == nil) { selected = nil }
+                    ForEach(words, id: \.self) { w in chip(w, on: selected == w) { selected = w } }
+                }
             }
+            .ddGlassRowInset()
             .padding(.horizontal, 16)
         }
+        .ddGlassRowOutset()
     }
     private func chip(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title).font(.subheadline.weight(on ? .semibold : .regular))
                 .foregroundStyle(Color.primary.opacity(on ? 1 : 0.7))
                 .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(on ? 0.16 : 0.07)))
+                .ddGlassChip(on)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("douyin.search.chip.\(title)")

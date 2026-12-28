@@ -550,7 +550,7 @@ struct DYMessagesScreen: View {
                     ContentUnavailableView {
                         Label("还没登录抖音", systemImage: "person.crop.circle.badge.questionmark")
                     } description: { Text("登录后可以查看私信和通知") } actions: {
-                        Button("去登录") { showLogin = true }.buttonStyle(.borderedProminent).tint(.pink)
+                        Button("去登录") { showLogin = true }.buttonStyle(.glassProminent).tint(.pink)
                             .accessibilityIdentifier("douyin.messages.login")
                     }
                 } else if let error {

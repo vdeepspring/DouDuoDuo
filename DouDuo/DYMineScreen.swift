@@ -311,19 +311,23 @@ struct DYMineScreen: View {
             .padding(.vertical, 8)
             if kind == .collect && !managing {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(DYCollectSub.allCases) { c in
-                            Button { collectSub = c } label: {
-                                Text(c.title).font(.caption.weight(collectSub == c ? .semibold : .regular))
-                                    .padding(.horizontal, 12).padding(.vertical, 8)
-                                    .background(Capsule().fill(Color.primary.opacity(collectSub == c ? 0.16 : 0.06)))
+                    GlassEffectContainer(spacing: 4) {
+                        HStack(spacing: 8) {
+                            ForEach(DYCollectSub.allCases) { c in
+                                Button { collectSub = c } label: {
+                                    Text(c.title).font(.caption.weight(collectSub == c ? .semibold : .regular))
+                                        .padding(.horizontal, 12).padding(.vertical, 8)
+                                        .ddGlassChip(collectSub == c)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("douyin.mine.collect.\(c.rawValue)")
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("douyin.mine.collect.\(c.rawValue)")
                         }
                     }
+                    .ddGlassRowInset()
                     .padding(.horizontal, Self.titleInset)
                 }
+                .ddGlassRowOutset()
                 .padding(.bottom, 8)
             }
             if let manageMsg {
@@ -484,7 +488,7 @@ struct DYMineScreen: View {
             default: EmptyView()
             }
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.glass)
             .disabled(ids.isEmpty || batchBusy)
         }
         .font(.subheadline.weight(.semibold))
@@ -596,7 +600,7 @@ struct DYMineScreen: View {
         } else if let e = userErr {
             VStack(spacing: 12) {
                 Text(e.contains("未登录") ? "还没登录抖音" : e).foregroundStyle(Color.primary.opacity(0.8)).font(.subheadline)
-                Button("去登录") { showLogin = true }.buttonStyle(.borderedProminent).tint(.pink)
+                Button("去登录") { showLogin = true }.buttonStyle(.glassProminent).tint(.pink)
                     .accessibilityIdentifier("douyin.mine.login")
                 // 切到的账号登录已失效时，名字旁的切换入口不在，没有这个就切不回别的账号
                 if !accountStore.accounts.isEmpty {

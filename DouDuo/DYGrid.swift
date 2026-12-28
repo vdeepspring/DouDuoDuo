@@ -22,7 +22,7 @@ struct DYListErrorRow: View {
         VStack(spacing: 8) {
             Text(text).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
             Button("点此重试", action: onRetry).font(.footnote.weight(.semibold))
-                .buttonStyle(.bordered)
+                .buttonStyle(.glass)
                 .accessibilityIdentifier("douyin.list.retry")
         }
         .padding(24)

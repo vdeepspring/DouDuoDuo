@@ -56,7 +56,7 @@ struct DYAuthorScreen: View {
                     Spacer(minLength: 0)
                     followButton
                         .labelStyle(.titleOnly)
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.glassProminent)
                         .tint(followed ? Color.primary.opacity(0.18) : Color.pink)
                         .controlSize(.small)
                     if canBlock { blockMenu }

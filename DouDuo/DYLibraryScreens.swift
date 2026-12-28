@@ -146,7 +146,7 @@ struct DYCollectsFoldersScreen: View {
                     Label("创建收藏夹", systemImage: "plus").font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity, minHeight: 28)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.glass)
                 .accessibilityIdentifier("douyin.folders.new")
                 .modifier(DYLibraryRow(line: false))
                 ForEach(pager.items) { f in
@@ -366,7 +366,7 @@ struct DYCollectedMixesScreen: View {
                         Spacer()
                         Button("取消收藏", systemImage: "star.slash", role: .destructive) { confirm = true }
                             .font(.subheadline.weight(.semibold))
-                            .buttonStyle(.bordered).disabled(picked.isEmpty)
+                            .buttonStyle(.glass).disabled(picked.isEmpty)
                     }
                     .modifier(DYLibraryRow(line: false))
                 }

@@ -637,23 +637,26 @@ struct DYLiveFeed: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("全部分类").font(.subheadline.weight(.semibold))
             ScrollView(.horizontal) {
-                HStack(spacing: 8) {
-                    ForEach(ddLiveCategories) { c in
-                        Button { pickCategory(c) } label: {
-                            Text(c.name)
-                                .font(.subheadline.weight(selectedCategory == c.id ? .semibold : .regular))
-                                .foregroundStyle(foreground)
-                                .padding(.horizontal, 16).frame(minHeight: 34)
-                                .background(Capsule().fill(selectedCategory == c.id
-                                    ? foreground.opacity(0.22)
-                                    : theme.media.chromeFill.color(for: scheme)))
+                GlassEffectContainer(spacing: 4) {
+                    HStack(spacing: 8) {
+                        ForEach(ddLiveCategories) { c in
+                            Button { pickCategory(c) } label: {
+                                Text(c.name)
+                                    .font(.subheadline.weight(selectedCategory == c.id ? .semibold : .regular))
+                                    .foregroundStyle(foreground)
+                                    .padding(.horizontal, 16).frame(minHeight: 34)
+                                    .ddGlassChip(selectedCategory == c.id)
+                                    .environment(\.colorScheme, .dark)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("live.category.\(c.id)")
+                            .accessibilityValue(selectedCategory == c.id ? "已选择" : "未选择")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("live.category.\(c.id)")
-                        .accessibilityValue(selectedCategory == c.id ? "已选择" : "未选择")
                     }
                 }
+                .ddGlassRowInset()
             }
+            .ddGlassRowOutset()
             .scrollIndicators(.hidden)
             .accessibilityIdentifier("live.categoryStrip")
         }

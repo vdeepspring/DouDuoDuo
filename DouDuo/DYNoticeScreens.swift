@@ -492,7 +492,7 @@ struct DYNoticeListScreen: View {
                         } catch { showToast("没通过：" + error.localizedDescription) }
                     }
                 }
-                .buttonStyle(.borderedProminent).tint(.pink)
+                .buttonStyle(.glassProminent).tint(.pink)
                 .accessibilityIdentifier("douyin.notice.approve")
                 Button("拒绝") {
                     Task {
@@ -505,7 +505,7 @@ struct DYNoticeListScreen: View {
                         } catch { showToast("没拒绝：" + error.localizedDescription) }
                     }
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.glass)
                 .accessibilityIdentifier("douyin.notice.reject")
             }
             Spacer(minLength: 0)

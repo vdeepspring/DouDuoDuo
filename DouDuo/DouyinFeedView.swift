@@ -811,14 +811,16 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
                     if let e = feed.error {
                         Text(e).font(.footnote).multilineTextAlignment(.center)
                             .foregroundStyle(Color.secondary)
-                        HStack {
-                            Button("重试") { Task { await retryEmptyRecommendations() } }
-                                .buttonStyle(.borderedProminent)
-                                .tint(.pink)   // 首页的强调色是白的，不指定就成了白底白字
-                            Button("打开网页版") { web = DYWebTarget(url: DouyinWeb.home) }
-                                .buttonStyle(.bordered)
+                        GlassEffectContainer(spacing: 4) {
+                            HStack {
+                                Button("重试") { Task { await retryEmptyRecommendations() } }
+                                    .buttonStyle(.glassProminent)
+                                    .tint(.pink)   // 首页的强调色是白的，不指定就成了白底白字
+                                Button("打开网页版") { web = DYWebTarget(url: DouyinWeb.home) }
+                                    .buttonStyle(.glass)
+                            }
                         }
-                        DYHashtagFilterButton(tags: []).buttonStyle(.bordered)
+                        DYHashtagFilterButton(tags: []).buttonStyle(.glass)
                     } else {
                         ProgressView().tint(.primary)
                     }
