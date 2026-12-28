@@ -197,6 +197,8 @@ struct DYUpstreamVideoPage: View {
     /// 播放器自身的干净画面（duoCleanScreen）仍按 immersed，切暂停不重绑画中画音频。
     private var chromeHidden: Bool { immersed && (fullPicture || !DYPlaybackVisibility.shared.paused) }
     /// 内屏竖拿的沉浸 = 看完整画面：平时铺满，捏拢进来、捏开或点退出键回去
+    /// 外屏：3:4 这类跟屏幕差不多的比例直接满屏
+    private var fillsClosed: Bool { item.height > 0 && DYVideoFit.fillsClosedScreen(videoAspect: item.width / item.height) }
     private var fullPicture: Bool { immersed && DYSideColumn.fillsByDefault }
 
     init(item: DYAweme, isCurrent: Bool, insets: EdgeInsets, resume: Double?, liked: Bool, collected: Bool,
@@ -239,7 +241,7 @@ struct DYUpstreamVideoPage: View {
                                             heart = true
                                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { heart = false }
                                         },
-                                        onSavePosition: onSavePosition, onClose: {}, fillWidth: DYSideColumn.fillsByDefault ? !immersed : autoFit && !hingeClosed,
+                                        onSavePosition: onSavePosition, onClose: {}, fillWidth: DYSideColumn.fillsByDefault ? !immersed : hingeClosed ? fillsClosed : autoFit,
                                         onFillWidthChange: { fill in
                                             if DYSideColumn.fillsByDefault { setImmersed(!fill) } else { autoFit = fill }
                                         },

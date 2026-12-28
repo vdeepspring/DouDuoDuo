@@ -49,6 +49,15 @@ enum DYVideoFit {
         (fillWidth && sameOrientation(videoAspect: videoAspect, screenAspect: screenAspect)) ? .aspectFill : .aspectFit
     }
 
+    /// 外屏竖拿的宽高比（466×678）
+    static let closedScreenAspect = 466.0 / 678.0
+    /// 外屏默认把竖视频放在按钮列左边。比例跟外屏差不多的（3:4 这类）铺满只裁掉不到一成，
+    /// 缩小反而上边、右边都露一条，直接满屏；9:16 要裁近两成高度，仍放在左边
+    static func fillsClosedScreen(videoAspect: Double) -> Bool {
+        guard videoAspect > 0 else { return false }
+        return min(videoAspect / closedScreenAspect, closedScreenAspect / videoAspect) >= 0.9
+    }
+
     /// 全屏容器不变。Fit 时返回居中内容尺寸，短边留给环境光。
     static func contentSize(container: CGSize, videoAspect: Double, fillWidth: Bool) -> CGSize {
         guard container.width > 1, container.height > 1 else { return container }

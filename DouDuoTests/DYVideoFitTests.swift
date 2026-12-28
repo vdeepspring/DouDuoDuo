@@ -191,6 +191,18 @@ struct PinchCase: Sendable {
 
 }
 
+@Suite("外屏铺满")
+struct DYClosedScreenFillTests {
+    @Test func onlyNearlyMatchingRatiosFill() {
+        #expect(DYVideoFit.fillsClosedScreen(videoAspect: 3.0 / 4))
+        #expect(DYVideoFit.fillsClosedScreen(videoAspect: 576.0 / 786))
+        #expect(!DYVideoFit.fillsClosedScreen(videoAspect: 9.0 / 16))
+        #expect(!DYVideoFit.fillsClosedScreen(videoAspect: 1))
+        #expect(!DYVideoFit.fillsClosedScreen(videoAspect: 16.0 / 9))
+        #expect(!DYVideoFit.fillsClosedScreen(videoAspect: 0))
+    }
+}
+
 @Suite("推荐流横竖选片")
 struct DYFeedOrientationTests {
     /// 横屏半折叠 = 竖屏规则
