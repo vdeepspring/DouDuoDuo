@@ -22,7 +22,7 @@ struct DYRelationsProbe: View {
         }
         .task {
             if ProcessInfo.processInfo.environment["DOUDUO_RELATIONS_FIXTURE"] == "1" {
-                target = DYRelationsTarget(kind: kind, user: DYUserHeader.placeholder(for: DYAweme.Author(name: "测试", avatar: nil, secUid: nil)))
+                target = DYRelationsTarget(kind: kind, user: DYUser.placeholder(for: DYAweme.Author(name: "测试", avatar: nil, secUid: nil)))
                 return
             }
             do {

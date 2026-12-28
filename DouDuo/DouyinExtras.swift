@@ -35,7 +35,7 @@ struct DYUser: Decodable, Equatable {
     let likes: Int
     let works: Int
     let ip: String?
-    /// 仅「我的」页使用。作者页不读取，避免把别人的封面画进当前资料卡。
+    /// 主页背景图。按图片地址各存各的，不会画到别人的主页上；没有就用头像的颜色铺
     let cover: String?
 }
 
@@ -100,6 +100,17 @@ enum DYListKind: String, CaseIterable, Identifiable {
         case .collect: "收藏"
         case .history: "历史"
         case .later: "稍后再看"
+        }
+    }
+}
+
+extension DYListKind {
+    /// 栏目条上的短名字：外屏一行要放下六栏
+    var shortTitle: String {
+        switch self {
+        case .secret: "私密"
+        case .later: "稍后看"
+        default: title
         }
     }
 }

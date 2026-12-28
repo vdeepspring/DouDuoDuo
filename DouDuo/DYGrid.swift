@@ -58,8 +58,17 @@ struct DYGrid: View {
     var loadOnlyOnUserScroll = false
     /// 外层已经是滚动页（「我的」整页一起滚）：只出格子和尾部，不再套一层 ScrollView
     var inline = false
-    /// 作品固定 3 列，外屏、内屏横竖都一样
+    /// 两个主页用：圆角留缝、列数由外面按屏宽给。nil = 搜索和收藏夹里原来的样子
+    var card: DYProfileColumns? = nil
+    /// 点开从格子放大（两个主页）
+    var zoom: DYZoomAnchors? = nil
+    /// 长按出预览和菜单（两个主页）
+    var peek: DYGridPeek? = nil
+    /// 「刚刚看过」那格此刻在不在屏上，外层滚动页据此给一键定位
+    var onFocusVisible: ((Bool) -> Void)? = nil
+    /// 搜索和收藏夹：固定 3 列，外屏、内屏横竖都一样
     private static let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 3)
+    private var corner: CGFloat { card == nil ? 0 : DYProfileMetrics.corner }
     @State private var focusVisible = false
     @State private var visible = DYVisibleCells()
     @State private var userScrolled = false
@@ -94,7 +103,22 @@ struct DYGrid: View {
                 visible.ids.remove(a.id)
                 if a.id == focusID { focusVisible = false }
             }
-        if selection == nil, let onRemove, let removeTitle {
+        if let peek {
+            // 多选时菜单给空的就不会弹。不能换成另一套没有菜单的格子：惰性网格里换分支不会重画，勾选圈出不来
+            button.contextMenu {
+                if selection == nil {
+                    peek.menu(a)
+                    if let onRemove, let removeTitle {
+                        Button(removeTitle, systemImage: "minus.circle", role: .destructive) { onRemove(a) }
+                            .accessibilityIdentifier("douyin.grid.remove")
+                    }
+                }
+            } preview: {
+                CachedAsyncImage(url: a.cover.flatMap(URL.init(string:))) { img in img.resizable().scaledToFill() }
+                    placeholder: { Color.black }
+                    .frame(width: 270, height: 360).clipped()
+            }
+        } else if selection == nil, let onRemove, let removeTitle {
             button.contextMenu {
                 Button(removeTitle, systemImage: "minus.circle", role: .destructive) { onRemove(a) }
                     .accessibilityIdentifier("douyin.grid.remove")
@@ -120,11 +144,13 @@ struct DYGrid: View {
 
     /// 放在外层的惰性容器里，尾部快滚到时才 onAppear；加载中换成转圈，拉完再出现，页面没填满会接着拉
     @ViewBuilder private var inlineBody: some View {
-        LazyVGrid(columns: Self.columns, spacing: 2) {
+        LazyVGrid(columns: card?.items ?? Self.columns, spacing: card == nil ? 2 : DYProfileMetrics.spacing) {
             ForEach(Array(items.enumerated()), id: \.element.id) { i, a in
                 gridButton(i, a)
             }
         }
+        .onChange(of: focusID) { _, id in focusVisible = id.map { visible.ids.contains($0) } ?? false }
+        .onChange(of: focusVisible) { _, now in onFocusVisible?(now) }
         Group {
             if let error {
                 DYListErrorRow(text: error, onRetry: onLoadMore)
@@ -143,7 +169,6 @@ struct DYGrid: View {
         // 底部哨兵只在真正滚进可视区时才翻页：ScrollView 的非惰性子视图会立刻 onAppear，
         // 直接 onAppear 会一页接一页把作者作品全拉下来。
         GeometryReader { outer in
-          ScrollViewReader { proxy in
             ScrollView {
                 LazyVGrid(columns: Self.columns, spacing: 2) {
                     ForEach(Array(items.enumerated()), id: \.element.id) { i, a in
@@ -179,33 +204,19 @@ struct DYGrid: View {
             .onScrollPhaseChange { _, phase in
                 if loadOnlyOnUserScroll, phase == .interacting { userScrolled = true }
             }
-            .overlay(alignment: .bottom) {
-                if let focusID, !focusVisible, items.contains(where: { $0.id == focusID }) {
-                    Button {
-                        withAnimation(.snappy) { proxy.scrollTo(focusID, anchor: .center) }
-                        DYLiveModel.log("DDAUTHOR jump-to-recent id=\(focusID)")
-                    } label: {
-                        Label("定位到刚刚看过", systemImage: "scope")
-                            .font(.footnote.weight(.semibold))
-                            .padding(.horizontal, 16).padding(.vertical, 8)
-                    }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: .capsule)
-                    .padding(.bottom, 16)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .accessibilityIdentifier("douyin.author.jumpRecent")
-                }
-            }
-            .animation(.snappy, value: focusVisible)
-            // 看完一条回来，「刚刚看过」换成了另一格：那一格早就在屏上，不会再报一次出现
-            .onChange(of: focusID) { _, id in focusVisible = id.map { visible.ids.contains($0) } ?? false }
-          }
+        }
+    }
+
+    @ViewBuilder private var cellBase: some View {
+        if let height = card?.cellHeight {
+            Color.black.opacity(0.4).frame(height: height)
+        } else {
+            Color.black.opacity(0.4).aspectRatio(3/4, contentMode: .fit)
         }
     }
 
     private func cell(_ a: DYAweme) -> some View {
-        Color.black.opacity(0.4)
-            .aspectRatio(3/4, contentMode: .fit)
+        cellBase
             .overlay {
                 CachedAsyncImage(url: a.cover.flatMap(URL.init(string:))) { img in img.resizable().scaledToFill() }
                     placeholder: { Color.white.opacity(0.06) }
@@ -213,7 +224,7 @@ struct DYGrid: View {
             .clipped()
             .overlay {
                 if a.id == focusID {
-                    Rectangle().strokeBorder(Color.white.opacity(0.9), lineWidth: 2)
+                    RoundedRectangle(cornerRadius: corner, style: .continuous).strokeBorder(Color.white.opacity(0.9), lineWidth: 2)
                 }
             }
             .overlay(alignment: .topLeading) {
@@ -247,8 +258,47 @@ struct DYGrid: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .top, endPoint: .bottom))
             }
-            .clipped()
-            .contentShape(Rectangle())
+            .clipShape(.rect(cornerRadius: corner))
+            .overlay {
+                if let zoom { DYZoomAnchor(id: a.id, cover: a.cover.flatMap(URL.init(string:)), corner: corner, anchors: zoom).allowsHitTesting(false) }
+            }
+            .contentShape(.rect(cornerRadius: corner))
+            .contentShape(.contextMenuPreview, .rect(cornerRadius: corner))
+    }
+}
+
+/// 长按作品的菜单：稍后再看、保存、分享。分享走系统面板，由人自己点
+@MainActor
+struct DYGridPeek {
+    let bridge: DouyinBridge
+    let onMessage: (String) -> Void
+
+    @ViewBuilder func menu(_ a: DYAweme) -> some View {
+        Button("稍后再看", systemImage: "clock") { later(a) }
+            .accessibilityIdentifier("douyin.grid.later")
+        Button("保存到相册", systemImage: "square.and.arrow.down") { save(a) }
+            .accessibilityIdentifier("douyin.grid.save")
+        ShareLink(item: a.webURL) { Label("分享", systemImage: "square.and.arrow.up") }
+    }
+
+    private func later(_ a: DYAweme) {
+        Task {
+            do {
+                switch try await bridge.addWatchLater(a.id) {
+                case .ok: onMessage("已加入稍后再看")
+                case .notLoggedIn: onMessage("抖音未登录")
+                case .failed(let why): onMessage("没加进去：" + why)
+                }
+            } catch { onMessage("没加进去：" + error.localizedDescription) }
+        }
+    }
+
+    private func save(_ a: DYAweme) {
+        onMessage("正在保存…")
+        Task {
+            do { try await DYSaver.save(a); onMessage("已保存到相册") }
+            catch { onMessage("没保存成：" + error.localizedDescription) }
+        }
     }
 }
 

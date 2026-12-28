@@ -38,9 +38,18 @@ struct DYAuthorScreen: View {
     @State private var confirmBlock = false
     @State private var player: DYAuthorPlay?
     @State private var warmer = DYWorkWarmer()
+    @State private var scroll = DYMineScroll()
+    @State private var safeTop: CGFloat = 0
+    @State private var art: DYProfileArt?
+    @State private var columns = DYProfileColumns()
+    @State private var zoom = DYZoomAnchors()
+    /// 「刚刚看过」那格在不在屏上
+    @State private var recentVisible = false
+    /// 资料区滚走了：关注挪到右侧栏，随时点得到
+    @State private var headerGone = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 0) {
             if inlineChrome {
                 HStack(spacing: 12) {
                     if let onExpand {
@@ -59,7 +68,7 @@ struct DYAuthorScreen: View {
                         .buttonStyle(.glassProminent)
                         .tint(followed ? Color.primary.opacity(0.18) : Color.pink)
                         .controlSize(.small)
-                    if canBlock { blockMenu }
+                    if canBlock || shareURL != nil { blockMenu }
                     Button(action: close) {
                         Image(systemName: "xmark")
                             .font(.headline)
@@ -73,34 +82,41 @@ struct DYAuthorScreen: View {
                 }
                 // 内容铺进了右侧状态栏那一列（见下面 ignoresSafeArea），只有这一行要躲开右上角的时间 / 信号
                 .padding(.trailing, DYDuoMetrics.windowRightInset)
+                .padding(.horizontal, DYProfileMetrics.inset).padding(.vertical, 8)
+                .dyProfileInk(art)
             }
-            if user == nil, let err {
-                Text(err).foregroundStyle(Color.primary.opacity(0.7)).font(.footnote)
-            } else {
-                // 资料头部整块让开右侧状态栏列（真机那一列有头像胶囊 + 时间 + 信号，一直到统计行的高度）；
-                // 只有下面的作品网格铺进去。
-                // 资料没回来前不放转圈：转圈只有 72pt 高，资料回来整块插进来把下面顶下去，打开时看着闪一下
-                DYUserHeader(user: user ?? DYUserHeader.placeholder(for: author), pending: user == nil)
-                    .padding(.trailing, inlineChrome ? DYDuoMetrics.windowRightInset : 0)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        profile
+                            .dyProfileInk(art)
+                            .padding(.horizontal, DYProfileMetrics.inset)
+                            .padding(.top, inlineChrome ? 0 : DYProfileMetrics.top(safeTop: safeTop)).padding(.bottom, 16)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { scroll.bannerHeight = $0 + (inlineChrome ? 48 : 0) }
+                        works
+                            .padding(.horizontal, DYProfileMetrics.inset)
+                    }
+                }
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, y in
+                    scroll.offset = y
+                    let gone = y > scroll.bannerHeight - 40 && scroll.bannerHeight > 0
+                    if gone != headerGone { withAnimation(.snappy) { headerGone = gone } }
+                }
+                .overlay(alignment: .bottom) { jumpToRecent(proxy) }
             }
-            if let followMsg {
-                Text(followMsg).font(.dyNote).foregroundStyle(.orange)
-            }
-            DYGrid(items: posts, hasMore: hasMore, loading: loading || !postsSettled, error: postErr, onLoadMore: { requestMore() }, onOpen: { i in
-                DYOpenProbe.tap(posts[i].id, warm: DYWorkWarmer.state(posts[i]))
-                warmer.open(posts[i])
-                onWorkPresentationChange?(true)
-                player = DYAuthorPlay(playback: DYListPlayback(items: posts, start: i))
-            }, focusID: recentID, onVisible: { warmer.warm($0) })
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .scrollEdgeEffectHidden(true, for: .top)
+            .dyProfileColumns($columns)
+            .ignoresSafeArea(edges: inlineChrome ? [] : .top)
+            // 要量在外面：忽略安全区之后，里面量到的顶部永远是 0
+            .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { safeTop = $0 }
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("douyin.author.works")
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
         // 内屏右侧作者栏：Duo 右侧状态栏那一列是窗口安全区，NavigationStack 会整列让出来，留下一条空竖带。
         // 时间 / 信号只占顶上一小块，内容（资料、作品网格）直接铺到屏幕右边
         .ignoresSafeArea(.container, edges: inlineChrome ? .trailing : [])
-        .background(Color.ddBackground)
+        .background { DYProfileBackdrop(art: art, scroll: scroll) }
+        .dyProfileArt(user, into: $art)
         .dyEdgeBack(enabled: edgeBackEnabled) { close() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("douyin.author.panel")
@@ -114,9 +130,11 @@ struct DYAuthorScreen: View {
                     .accessibilityIdentifier("douyin.author.back")
             }
             .dyVerticalPreferred()
-            ToolbarItem(placement: .primaryAction) { followButton }
-                .dyVerticalPreferred()
-            if canBlock {
+            if headerGone {
+                ToolbarItem(placement: .primaryAction) { followButton }
+                    .dyVerticalPreferred()
+            }
+            if canBlock || shareURL != nil {
                 ToolbarItem(placement: .primaryAction) { blockMenu }
                     .dyVerticalPreferred()
             }
@@ -128,7 +146,7 @@ struct DYAuthorScreen: View {
             Text(blocked ? "解除拉黑后，对方可以搜索到你，可以给你发私信" : "拉黑后，对方将无法搜索到你，也不能给你发私信")
         }
         .onDisappear { warmer.stop() }
-        .dySlideCover(item: $player, slidesFirst: .black, onDismiss: {
+        .dySlideCover(item: $player, slidesFirst: .black, zoom: DYSlideZoom(anchors: zoom) { player?.playback.currentID }, onDismiss: {
             onWorkPresentationChange?(false)
             // 从主页点开作品看完回来：「刚刚看过」换成最后停留的那条
             let last = DDNowPlaying.id
@@ -193,11 +211,79 @@ struct DYAuthorScreen: View {
         return sec != me
     }
 
+    private var shareURL: URL? {
+        guard let sec = author.secUid, !sec.isEmpty else { return nil }
+        return URL(string: "https://www.douyin.com/user/\(sec)")
+    }
+
+    @ViewBuilder private var profile: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if user == nil, let err {
+                Text(err).foregroundStyle(Color.primary.opacity(0.7)).font(.footnote)
+            } else {
+                // 资料头部整块让开右侧状态栏列；只有下面的作品铺进去。
+                // 资料没回来前不放转圈，用同样尺寸的骨架，回来时下面不会被顶下去
+                DYUserHeader(user: user ?? DYUser.placeholder(for: author), pending: user == nil) {
+                    if !inlineChrome { headerFollow }
+                }
+                .padding(.trailing, inlineChrome ? DYDuoMetrics.windowRightInset : 0)
+            }
+            if let followMsg {
+                Text(followMsg).font(.dyNote)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .glassEffect(.regular, in: .capsule)
+            }
+        }
+    }
+
+    private var headerFollow: some View {
+        followButton
+            .labelStyle(.titleOnly)
+            .font(.subheadline.weight(.semibold))
+            .buttonStyle(.glassProminent)
+            .tint(followed ? Color.gray.opacity(0.4) : Color.pink)
+            .sensoryFeedback(.success, trigger: followed) { _, now in now && followBusy }
+    }
+
+    private var works: some View {
+        DYGrid(items: posts, hasMore: hasMore, loading: loading || !postsSettled, error: postErr, onLoadMore: { requestMore() }, onOpen: { i in
+            DYOpenProbe.tap(posts[i].id, warm: DYWorkWarmer.state(posts[i]))
+            warmer.open(posts[i])
+            onWorkPresentationChange?(true)
+            player = DYAuthorPlay(playback: DYListPlayback(items: posts, start: i))
+        }, focusID: recentID, onVisible: { warmer.warm($0) }, inline: true,
+        card: columns, zoom: zoom, peek: DYGridPeek(bridge: bridge) { followMsg = $0 }, onFocusVisible: { recentVisible = $0 })
+    }
+
+    @ViewBuilder private func jumpToRecent(_ proxy: ScrollViewProxy) -> some View {
+        Group {
+            if let recentID, !recentVisible, posts.contains(where: { $0.id == recentID }) {
+                Button {
+                    withAnimation(.snappy) { proxy.scrollTo(recentID, anchor: .center) }
+                    DYLiveModel.log("DDAUTHOR jump-to-recent id=\(recentID)")
+                } label: {
+                    Label("定位到刚刚看过", systemImage: "scope")
+                        .font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 16).padding(.vertical, 8)
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .capsule)
+                .padding(.bottom, 16)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .accessibilityIdentifier("douyin.author.jumpRecent")
+            }
+        }
+        .animation(.snappy, value: recentVisible)
+    }
+
     private var blockMenu: some View {
         Menu {
-            Button(blocked ? "解除拉黑" : "拉黑", systemImage: blocked ? "hand.raised.slash" : "hand.raised") { confirmBlock = true }
-                .disabled(blockBusy)
-                .accessibilityIdentifier("douyin.author.block")
+            if let shareURL { ShareLink(item: shareURL) { Label("分享主页", systemImage: "square.and.arrow.up") } }
+            if canBlock {
+                Button(blocked ? "解除拉黑" : "拉黑", systemImage: blocked ? "hand.raised.slash" : "hand.raised") { confirmBlock = true }
+                    .disabled(blockBusy)
+                    .accessibilityIdentifier("douyin.author.block")
+            }
         } label: {
             Image(systemName: "ellipsis")
         }

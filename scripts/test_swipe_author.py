@@ -40,7 +40,11 @@ check("authorPane: (id: showsAuthorPane ? authorFullTarget?.id : nil," in host
       "宽屏（Duo 内屏）右侧作者栏，从右滑入，关注 / ✕ 在栏顶")
 check("onExpand: { authorPaneUnder = true; authorExpanded = true })" in host and "authorExpanded = false; authorPaneUnder = false }" in host,
       "侧栏「进入主页」切成整页，关掉时复位")
-check("count: 3)" in extras and extras.count("LazyVGrid(columns: Self.columns") == 2, "作品网格固定 3 列")
+style = (R / "DYProfileStyle.swift").read_text()
+check("count: 3)" in extras and "LazyVGrid(columns: Self.columns" in extras
+      and "LazyVGrid(columns: card?.items ?? Self.columns" in extras
+      and "var count = 3" in style and "guard width > 600 else { return DYProfileColumns() }" in style,
+      "作品网格：搜索和收藏夹固定 3 列；两个主页外屏和窄栏 3 列、内屏 4 列")
 check(host.count(".dySwipeRightToClose { closeAuthorFull() }") == 2, "侧栏和整页作者页都能任意位置右滑关闭")
 check("publisher(for: DYCurrentVideo.changed)" in host
       and "guard authorInPane, !authorWorkOpen, let shown = authorFullTarget," in host,

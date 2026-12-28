@@ -51,15 +51,21 @@ struct DYMineScreen: View {
     @State private var position = ScrollPosition()
     /// 滚动页可见高度，系统给的值已经去掉标题和底栏
     @State private var viewport: CGFloat = 0
+    @State private var safeTop: CGFloat = 0
+    @State private var art: DYProfileArt? = DYProfileArtStore.cached(DYMineScreen.cachedUser)
+    @State private var columns = DYProfileColumns()
+    @State private var zoom = DYZoomAnchors()
+    @Namespace private var tabSpace
+    private var top: CGFloat { DYProfileMetrics.top(safeTop: safeTop) }
 
     var body: some View {
         NavigationStack {
             content
                 // 左缘右滑返回（和左上「返回」同条件：经典模式下「我的」是底部 Tab，没有上一层）
                 .dyEdgeBack(enabled: !embedded) { dismiss() }
-                .navigationTitle(embedded ? "我的" : user?.name ?? "我的")
-                // 跟信息页一样：大标题和设置按钮同一行；外屏按钮由系统放进右侧栏
-                .toolbarTitleDisplayMode(embedded ? .inlineLarge : .inline)
+                // 名字就在资料区里，不再另放一行大标题；按钮由系统放进右侧栏
+                .navigationTitle("")
+                .toolbarTitleDisplayMode(.inline)
                 // 收起的小标题固定靠左：默认是放得下就居中，按钮一增减标题就左右跳
                 .toolbarRole(embedded ? .editor : .automatic)
                 .toolbar {
@@ -174,34 +180,43 @@ struct DYMineScreen: View {
     /// 作品 / 私密作品 / 喜欢 / 收藏的视频可以多选
     private var batchable: Bool { user != nil && kind.supportsBatch && !(kind == .collect && collectSub != .video) }
 
-    private var kindTabs: some View {
-        HStack(spacing: 16) {
+    /// 栏目条：一整条玻璃，选中的那格滑过去
+    private func kindTabs(fills: Bool) -> some View {
+        HStack(spacing: 0) {
             ForEach(DYListKind.allCases) { k in
-                Button { kind = k } label: {
-                    VStack(spacing: 4) {
-                        Text(k.title).font(.subheadline.weight(kind == k ? .semibold : .regular))
-                            .foregroundStyle(Color.primary.opacity(kind == k ? 1 : 0.6))
-                            .fixedSize()
-                        Capsule().fill(Color.primary).frame(width: 18, height: 2.5).opacity(kind == k ? 1 : 0)
-                    }
-                    .padding(.vertical, 8).contentShape(Rectangle())
+                Button { withAnimation(.snappy) { kind = k } } label: {
+                    Text(k.shortTitle).font(.subheadline.weight(kind == k ? .semibold : .regular))
+                        .foregroundStyle(Color.primary)
+                        .fixedSize()
+                        .padding(.horizontal, fills ? 0 : 12).padding(.vertical, 8)
+                        .frame(maxWidth: fills ? .infinity : nil)
+                        .background {
+                            if kind == k { Capsule().fill(Color.primary.opacity(0.12)).matchedGeometryEffect(id: "kind", in: tabSpace) }
+                        }
+                        .contentShape(.capsule)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(k.title)
+                .accessibilityAddTraits(kind == k ? .isSelected : [])
                 .accessibilityIdentifier("douyin.mine.\(k.rawValue)")
             }
         }
-        .padding(.vertical, -8)   // 点按区加高，不撑高这一行
+        .padding(4)
+        .modifier(DYMineTabGlass(scroll: scroll))
     }
 
-    /// 系统大标题的左边距：页面内容跟「我的」标题左边对齐，跟信息页一致
-    static let titleInset: CGFloat = 20
+    static let titleInset: CGFloat = DYProfileMetrics.inset
 
     /// 资料、标签、作品一起滚；标签栏滚到顶停住
     private var content: some View {
         ScrollView {
             LazyVStack(spacing: 0, pinnedViews: .sectionHeaders) {
                 header
-                    .padding(.horizontal, Self.titleInset).padding(.vertical, 8)
+                    .dyProfileInk(art)
+                    .padding(.horizontal, Self.titleInset).padding(.top, top).padding(.bottom, 12)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { scroll.bannerHeight = $0 }
+                    // 栏目条自带停顶时离屏幕顶的空当，平时这段空当叠在资料区上，停不停都不跳
+                    .padding(.bottom, -top)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { scroll.headerHeight = $0 }
                 Section { list } header: { listHeader }
             }
@@ -210,7 +225,11 @@ struct DYMineScreen: View {
         }
         .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, h in viewport = h }
         .scrollPosition($position)
-        .modifier(DYMineTopEdge(scroll: scroll))
+        .scrollEdgeEffectHidden(true, for: .top)
+        .dyProfileColumns($columns)
+        .ignoresSafeArea(edges: .top)
+        // 要量在外面：忽略安全区之后，里面量到的顶部永远是 0
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { safeTop = $0 }
         .swipeActionsContainer()
         .refreshable { await pullRefresh() }
         .onScrollGeometryChange(for: [CGFloat].self) { [$0.contentOffset.y, $0.contentInsets.top] } action: { _, v in
@@ -220,8 +239,9 @@ struct DYMineScreen: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if managing, batchable, let m = models[kind] { batchBar(m) }
         }
-        .background(alignment: .top) { DYSelfProfileBackdrop(cover: user?.cover, scroll: scroll) }
-        .background(Color.ddBackground.ignoresSafeArea())
+        .background { DYProfileBackdrop(art: art, scroll: scroll) }
+        .dyProfileArt(user, into: $art)
+        .sensoryFeedback(.selection, trigger: kind)
         .task {
             #if DEBUG
             // UI-only entry fixture: a real public work, never a fake account list.
@@ -282,9 +302,9 @@ struct DYMineScreen: View {
             Button("清空", role: .destructive) { Task { await clearHistory() } }
             Button("取消", role: .cancel) {}
         } message: { Text("清空后找不回来。") }
-        .fullScreenCover(item: $open) { t in
+        .dySlideCover(item: $open, slidesFirst: .black, zoom: DYSlideZoom(anchors: zoom) { open?.playback.currentID }) { t, close in
             DYListPlayer(bridge: bridge, title: t.title, playback: t.playback,
-                         loadMore: t.model.map { m in { await m.loadMore() } }, onAuthor: onAuthor, presentsAuthor: true)
+                         loadMore: t.model.map { m in { await m.loadMore() } }, onAuthor: onAuthor, presentsAuthor: true, onClose: close)
         }
         .fullScreenCover(item: $relations) { t in
             DYRelationsScreen(bridge: bridge, kind: t.kind, uid: t.user.uid, secUid: t.user.secUid, manageFollowers: true)
@@ -305,10 +325,10 @@ struct DYMineScreen: View {
         VStack(alignment: .leading, spacing: 0) {
             // 放不下（窄栏、系统字调大）就横向滑，不挤出左右边距
             ViewThatFits(in: .horizontal) {
-                kindTabs.padding(.horizontal, Self.titleInset)
-                ScrollView(.horizontal, showsIndicators: false) { kindTabs.padding(.horizontal, Self.titleInset) }
+                kindTabs(fills: columns.count < 4).padding(.horizontal, Self.titleInset)
+                ScrollView(.horizontal, showsIndicators: false) { kindTabs(fills: false).padding(.horizontal, Self.titleInset) }
             }
-            .padding(.vertical, 8)
+            .padding(.top, top).padding(.bottom, 8)
             if kind == .collect && !managing {
                 ScrollView(.horizontal, showsIndicators: false) {
                     GlassEffectContainer(spacing: 4) {
@@ -331,12 +351,13 @@ struct DYMineScreen: View {
                 .padding(.bottom, 8)
             }
             if let manageMsg {
-                Text(manageMsg).font(.dyNote).foregroundStyle(.orange).lineLimit(2)
+                Text(manageMsg).font(.dyNote).lineLimit(2)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .glassEffect(.regular, in: .capsule)
                     .padding(.horizontal, Self.titleInset).padding(.bottom, 8)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background { DYMinePinnedBackground(scroll: scroll) }
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { scroll.tabsY = $0 }
     }
 
@@ -356,9 +377,11 @@ struct DYMineScreen: View {
             DYMineList(model: m, showsPlayCount: kind.isWorks,
                        removeTitle: kind == .later ? "移出稍后再看" : nil,
                        onRemove: kind == .later ? { a in Task { await removeLater(a, from: m) } } : nil,
-                       selection: managing && kind.supportsBatch ? $picked : nil) { i in
+                       selection: managing && kind.supportsBatch ? $picked : nil,
+                       columns: columns, zoom: zoom, peek: DYGridPeek(bridge: bridge) { manageMsg = $0 }) { i in
                 open = DYListTarget(title: kind.title, items: m.items, start: i, model: m)
             }
+            .padding(.horizontal, DYProfileMetrics.inset)
             .id(kind)
         }
     }
@@ -621,11 +644,15 @@ private struct DYMineList: View {
     var removeTitle: String? = nil
     var onRemove: ((DYAweme) -> Void)? = nil
     var selection: Binding<Set<String>>? = nil
+    let columns: DYProfileColumns
+    let zoom: DYZoomAnchors
+    let peek: DYGridPeek
     let onOpen: (Int) -> Void
     var body: some View {
         DYGrid(items: model.items, hasMore: model.hasMore, loading: model.loading, error: model.error,
                onLoadMore: { Task { await model.loadMore() } }, onOpen: onOpen, showsPlayCount: showsPlayCount,
-               removeTitle: removeTitle, onRemove: onRemove, selection: selection, inline: true)
+               removeTitle: removeTitle, onRemove: onRemove, selection: selection, inline: true,
+               card: columns, zoom: zoom, peek: peek)
     }
 }
 
@@ -633,6 +660,8 @@ private struct DYMineList: View {
 @Observable @MainActor
 final class DYMineScroll {
     @ObservationIgnored var headerHeight: CGFloat = 0
+    /// 资料区看得见的高度，背景图按它铺
+    var bannerHeight: CGFloat = 0
     /// 标签栏此刻离屏幕顶的距离
     @ObservationIgnored var tabsY: CGFloat = 0 { didSet { update() } }
     /// 顶部安全区：标题滚走后会变小，停顶位置跟着它变
@@ -647,69 +676,16 @@ final class DYMineScroll {
     }
 }
 
-/// 标签栏停在顶上时垫页面底色，连标题那一条一起垫住，作品从下面过不会透出来
-private struct DYMinePinnedBackground: View {
-    let scroll: DYMineScroll
-    var body: some View {
-        if scroll.pinned { Color.ddBackground.padding(.top, -200) }
-    }
-}
-
-/// 没停顶时资料从标题下面过，用系统的渐隐；停顶后底色由标签栏垫，关掉系统那层，中间不留分割线
-private struct DYMineTopEdge: ViewModifier {
+/// 栏目条的玻璃：停在顶上时作品从底下过，垫厚一点，免得封面上的数字跟栏目名叠在一起
+private struct DYMineTabGlass: ViewModifier {
     let scroll: DYMineScroll
     func body(content: Content) -> some View {
-        content
-            .scrollEdgeEffectStyle(.soft, for: .top)
-            .scrollEdgeEffectHidden(scroll.pinned, for: .top)
+        content.glassEffect(.regular.tint(scroll.pinned ? Color.ddBackground.opacity(0.6) : nil).interactive(), in: .capsule)
     }
 }
 
-/// 「我的」页顶部封面。没有 URL、URL 无效或图片失败时不画这层，页面仍是原来的黑底。
-struct DYSelfProfileBackdrop: View {
-    let cover: String?
-    let scroll: DYMineScroll
-    private static let height: CGFloat = 260
-
-    private var url: URL? {
-        guard let cover, !cover.isEmpty, let url = URL(string: cover),
-              let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return nil }
-        return url
-    }
-
-    var body: some View {
-        if let url {
-            // 铺满整块屏幕，伸到右侧系统栏底下；跟着页面往上走，下拉时放大补住顶上。
-            // 宽度写死为容器宽度：scaledToFill 会按图片比例撑开，clipped 只裁到撑开后的框
-            GeometryReader { geo in
-                let pull = max(0, -scroll.offset)
-                CachedAsyncImage(url: url, thumbnailMaxPixel: 1600) { image in
-                    image.resizable().scaledToFill()
-                        .frame(width: geo.size.width, height: Self.height + pull)
-                        .clipped()
-                        .overlay {
-                            LinearGradient(
-                                colors: [.ddBackground.opacity(0.88), .ddBackground.opacity(0.72), .ddBackground],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        }
-                } placeholder: {
-                    Color.clear
-                }
-                // 标签栏停住前淡完：停顶后标签栏只垫到右侧栏左边，封面还在的话会露出一条硬边
-                .opacity(scroll.pinned ? 0 : 1 - min(1, max(0, scroll.offset) / max(1, scroll.headerHeight)))
-                .frame(width: geo.size.width, height: Self.height + pull)
-                .offset(y: -max(0, scroll.offset))
-            }
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
-    }
-}
-
-struct DYUserHeader: View {
+/// 两个主页的资料区：头像和名字一行，数字一行，简介一行，直接放在背景图上
+struct DYUserHeader<Trailing: View>: View {
     let user: DYUser
     /// 「关注 / 粉丝」数字可点（传了回调才显示为按钮）；不传保持纯展示，作者页不受影响
     var onFollowing: (() -> Void)? = nil
@@ -718,17 +694,21 @@ struct DYUserHeader: View {
     var onAccounts: (() -> Void)? = nil
     /// 资料还没拉回来：头像、名字用手上已有的，统计和简介画成骨架（占位尺寸同真实资料，回来时不跳）
     var pending = false
+    /// 名字右边的东西（作者页的关注按钮）
+    @ViewBuilder var trailing: Trailing
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 16) {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
                 CachedAsyncImage(url: user.avatar.flatMap(URL.init(string:))) { img in img.resizable().scaledToFill() }
                     placeholder: { Color.primary.opacity(0.1) }
-                    .frame(width: 72, height: 72).clipShape(Circle())
+                    .frame(width: 64, height: 64).clipShape(Circle())
+                    .overlay { Circle().strokeBorder(Color.white.opacity(0.9), lineWidth: 2) }
                 VStack(alignment: .leading, spacing: 4) {
                     if let onAccounts {
                         Button(action: onAccounts) {
-                            HStack(spacing: 8) {
-                                Text(user.name).font(.title3.weight(.semibold)).foregroundStyle(Color.primary)
+                            HStack(spacing: 4) {
+                                name
                                 Image(systemName: "chevron.down")
                                     .font(.footnote.weight(.semibold))
                                     .foregroundStyle(Color.primary.opacity(0.6))
@@ -739,50 +719,52 @@ struct DYUserHeader: View {
                         .accessibilityLabel("\(user.name)，切换账号")
                         .accessibilityIdentifier("douyin.mine.accounts")
                     } else {
-                        Text(user.name).font(.title3.weight(.semibold)).foregroundStyle(Color.primary)
+                        name
                     }
                     if let ip = user.ip, !ip.isEmpty {
-                        Text(ip).font(.caption).foregroundStyle(Color.primary.opacity(0.55))
+                        Text(ip).font(.caption).foregroundStyle(Color.primary.opacity(0.9))
+                            .redacted(reason: pending ? .placeholder : [])
                     }
                 }
+                Spacer(minLength: 0)
+                trailing
             }
             // 窄栏（内屏右侧 1/3 作者栏）放不下一行时先收间距，再拆两行；数字和字不许断行
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 16) { likesFollowing; followersWorks }
-                HStack(spacing: 12) { likesFollowing; followersWorks }
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 12) { likesFollowing }
-                    HStack(spacing: 12) { followersWorks }
+                HStack(spacing: 16) { followersFollowing; likesWorks }
+                HStack(spacing: 8) { followersFollowing; likesWorks }
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 12) { followersFollowing }
+                    HStack(spacing: 12) { likesWorks }
                 }
             }
             .redacted(reason: pending ? .placeholder : [])
             if !user.signature.isEmpty {
-                Text(user.signature).font(.footnote).foregroundStyle(Color.primary.opacity(0.75)).lineLimit(3)
+                Text(user.signature).font(.footnote).foregroundStyle(Color.primary.opacity(0.9)).lineLimit(3)
                     .redacted(reason: pending ? .placeholder : [])
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// 资料没回来前的占位：名字 / 头像是真的，数字和一行简介只用来撑出骨架尺寸
-    static func placeholder(for author: DYAweme.Author) -> DYUser {
-        DYUser(name: author.name, avatar: author.avatar, signature: "简介加载中，占一行的位置",
-               secUid: author.secUid ?? "", uid: author.uid ?? "",
-               followers: 8888, following: 88, likes: 8888, works: 88, ip: nil, cover: nil)
+    private var name: some View {
+        Text(user.name).font(.title2.weight(.bold)).foregroundStyle(Color.primary)
+            .lineLimit(2).minimumScaleFactor(0.7)
     }
-    @ViewBuilder private var likesFollowing: some View {
-        stat(user.likes, "获赞")
+    @ViewBuilder private var followersFollowing: some View {
+        statTap(user.followers, "粉丝", onFollowers, "douyin.header.followers")
         statTap(user.following, "关注", onFollowing, "douyin.header.following")
     }
-    @ViewBuilder private var followersWorks: some View {
-        statTap(user.followers, "粉丝", onFollowers, "douyin.header.followers")
+    @ViewBuilder private var likesWorks: some View {
+        stat(user.likes, "获赞")
         stat(user.works, "作品")
     }
     private func stat(_ n: Int, _ t: String) -> some View {
         HStack(spacing: 4) {
-            Text(DYFormat.count(n)).font(.subheadline.weight(.semibold)).foregroundStyle(Color.primary)
-            Text(t).font(.caption).foregroundStyle(Color.primary.opacity(0.6))
+            Text(DYFormat.count(n)).font(.footnote.weight(.semibold))
+            Text(t).font(.footnote)
         }
+        .foregroundStyle(Color.primary)
         .fixedSize()
     }
     @ViewBuilder
@@ -798,5 +780,21 @@ struct DYUserHeader: View {
             // account statistics; a disabled Button would dim only these two.
             stat(n, t).accessibilityIdentifier(id)
         }
+    }
+}
+
+extension DYUserHeader where Trailing == EmptyView {
+    init(user: DYUser, onFollowing: (() -> Void)? = nil, onFollowers: (() -> Void)? = nil,
+         onAccounts: (() -> Void)? = nil, pending: Bool = false) {
+        self.init(user: user, onFollowing: onFollowing, onFollowers: onFollowers, onAccounts: onAccounts, pending: pending) { EmptyView() }
+    }
+}
+
+extension DYUser {
+    /// 资料没回来前的占位：名字 / 头像是真的，其余只用来撑出骨架尺寸
+    static func placeholder(for author: DYAweme.Author) -> DYUser {
+        DYUser(name: author.name, avatar: author.avatar, signature: "简介加载中，占一行的位置",
+               secUid: author.secUid ?? "", uid: author.uid ?? "",
+               followers: 8888, following: 88, likes: 8888, works: 88, ip: "IP属地：广东", cover: nil)
     }
 }

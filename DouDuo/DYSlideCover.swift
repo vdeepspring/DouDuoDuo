@@ -8,11 +8,19 @@ extension View {
     /// slidesFirst：搭起来要一百多毫秒的重页面（视频播放页）给一个底色，先让这张底滑起来再装内容，
     /// 不然点下去要等整页搭完才动
     func dySlideCover<Item: Identifiable, Page: View>(
-        item: Binding<Item?>, slidesFirst: UIColor? = nil, onDismiss: (() -> Void)? = nil,
+        item: Binding<Item?>, slidesFirst: UIColor? = nil, zoom: DYSlideZoom? = nil, onDismiss: (() -> Void)? = nil,
         @ViewBuilder page: @escaping (Item, _ close: @escaping () -> Void) -> Page
     ) -> some View {
-        background(DYSlidePresenter(item: item, slidesFirst: slidesFirst, onDismiss: onDismiss, page: page).allowsHitTesting(false).accessibilityHidden(true))
+        background(DYSlidePresenter(item: item, slidesFirst: slidesFirst, zoom: zoom, onDismiss: onDismiss, page: page).allowsHitTesting(false).accessibilityHidden(true))
     }
+}
+
+/// 不从右边滑，改用系统的「从格子放大」：两个主页点开作品用
+@MainActor
+struct DYSlideZoom {
+    let anchors: DYZoomAnchors
+    /// 此刻该缩回哪条作品的格子：刷过几条再返回，回到最后看的那格
+    let id: () -> String?
 }
 
 /// 页面里自己要接左边缘手势时（作品页开着搜索）写 true，整页返回先让开
@@ -24,6 +32,7 @@ struct DYSlideBackBlockedKey: PreferenceKey {
 private struct DYSlidePresenter<Item: Identifiable, Page: View>: UIViewControllerRepresentable {
     @Binding var item: Item?
     let slidesFirst: UIColor?
+    let zoom: DYSlideZoom?
     let onDismiss: (() -> Void)?
     let page: (Item, @escaping () -> Void) -> Page
 
@@ -46,6 +55,7 @@ private struct DYSlidePresenter<Item: Identifiable, Page: View>: UIViewControlle
             })
         }
         c.slidesFirst = slidesFirst
+        c.zoom = zoom
         c.onGone = { id in
             if let now = item, AnyHashable(now.id) == id { item = nil }
             onDismiss?()
@@ -64,6 +74,7 @@ private struct DYSlidePresenter<Item: Identifiable, Page: View>: UIViewControlle
         var wanted: (id: AnyHashable, make: (@escaping () -> Void) -> AnyView)?
         var onGone: (AnyHashable) -> Void = { _ in }
         var slidesFirst: UIColor?
+        var zoom: DYSlideZoom?
         private(set) var shown: DYSlideHost?
         private var shownID: AnyHashable?
         private var retrying = false
@@ -84,6 +95,7 @@ private struct DYSlidePresenter<Item: Identifiable, Page: View>: UIViewControlle
             host.onGone = { [weak self] in self?.gone() }
             shown = host
             shownID = wanted.id
+            if zoom != nil { host.useZoom { [weak self] in self?.zoom } }
             anchor.present(host, animated: true)
         }
 
@@ -171,7 +183,7 @@ final class DYSlideHost: UIHostingController<AnyView>, UIViewControllerTransitio
         super.viewDidLoad()
         edge = DYEdgeBackDrag(on: view, allowed: { [weak self] in
             guard let self else { return false }
-            return !backBlocked && !closing && !isBeingPresented && !isBeingDismissed && presentedViewController == nil
+            return zoom == nil && !backBlocked && !closing && !isBeingPresented && !isBeingDismissed && presentedViewController == nil
         }, begin: { [weak self] in
             self?.closing = true
             self?.dismiss(animated: true)
@@ -184,6 +196,7 @@ final class DYSlideHost: UIHostingController<AnyView>, UIViewControllerTransitio
         super.viewDidDisappear(animated)
         // 上面又盖了一页时也会走到这里，那时还没关
         guard isBeingDismissed || presentingViewController == nil else { return }
+        zoom?()?.anchors.settle()
         let gone = onGone
         onGone = nil
         gone?()
@@ -191,8 +204,8 @@ final class DYSlideHost: UIHostingController<AnyView>, UIViewControllerTransitio
 
     func close() {
         guard !closing, presentingViewController != nil else { return }
-        // 滑入还没走完就点返回：等它走完再退，否则这次点击会被系统丢掉
-        if isBeingPresented {
+        // 滑入还没走完就点返回：等它走完再退，否则这次点击会被系统丢掉。系统的放大能中途折返，不用等
+        if isBeingPresented, zoom == nil {
             transitionCoordinator?.animate(alongsideTransition: nil) { [weak self] _ in
                 DispatchQueue.main.async { self?.close() }
             }
@@ -201,6 +214,47 @@ final class DYSlideHost: UIHostingController<AnyView>, UIViewControllerTransitio
         closing = true
         // 自己上面还盖着别的页时，从底下那层一起收
         (presentedViewController == nil ? self : presentingViewController ?? self).dismiss(animated: true)
+    }
+
+    // MARK: 从格子放大
+
+    private var zoom: (() -> DYSlideZoom?)?
+
+    /// 换成系统的缩放转场。播放页里上下滑是换条、捏合是切换画面大小，所以只留左边缘起手的拖动返回
+    func useZoom(_ zoom: @escaping () -> DYSlideZoom?) {
+        self.zoom = zoom
+        transitioningDelegate = nil
+        // 底下那页留在原处不摘：.fullScreen 会把它移出窗口，回来时「我的」整页空白、滚动位置也丢了
+        modalPresentationStyle = .overFullScreen
+        modalPresentationCapturesStatusBarAppearance = true
+        let options = UIViewController.Transition.ZoomOptions()
+        options.interactiveDismissShouldBegin = { [weak self] touch in
+            guard let self, !backBlocked, !closing else { return false }
+            // 认出是拖动时手指已经走了一截，起手的窄条要放宽一倍才算得准
+            return touch.location.x < DYEdgeBackStrip.stripWidth * 2 && touch.velocity.dx > abs(touch.velocity.dy)
+        }
+        preferredTransition = .zoom(options: options) { _ in
+            guard let now = zoom() else { return nil }
+            return now.anchors.view(now.id())
+        }
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        guard zoom != nil, isBeingPresented else { return }
+        // 跟右侧滑入一样：先把动画交给系统，再占主线程搭页面
+        DispatchQueue.main.async { [weak self] in
+            CATransaction.flush()
+            DYOpenProbe.slide()
+            self?.releaseContent()
+        }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard let zoom else { return }
+        DYOpenProbe.slid()
+        zoom()?.anchors.settle()
     }
 
     // MARK: 转场

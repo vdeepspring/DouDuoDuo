@@ -296,8 +296,7 @@ private struct DYSelfProfileBackdropPreview: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(alignment: .top) { DYSelfProfileBackdrop(cover: cover, scroll: DYMineScroll()) }
-        .background(Color.ddBackground)
+        .background { DYProfileBackdrop(art: nil, scroll: DYMineScroll()) }
     }
 }
 
