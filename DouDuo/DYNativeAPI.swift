@@ -399,7 +399,7 @@ extension DYNative {
         if let insert, !insert.isEmpty { extra.append(("insert_ids", insert)) }
         do {
             let r = try await get("/aweme/v1/web/comment/list/", extra, referer: host + "/video/" + awemeID)
-            guard r.status == 200, !r.data.isEmpty, let p = try? JSONDecoder().decode(DYRawCommentPage.self, from: r.data),
+            guard r.status == 200, !r.data.isEmpty, let p = try? await DYDecode.json(DYRawCommentPage.self, from: r.data),
                   (p.status_code ?? 0) == 0 else {
                 DYLiveModel.log("DDNATIVE comment fail http=\(r.status) bytes=\(r.data.count) ms=\(r.ms)")
                 return nil
@@ -425,7 +425,7 @@ extension DYNative {
                                          ("cursor", String(cursor)), ("count", "10"), ("item_type", "0")]
         for path in ["/aweme/v2/web/comment/list/reply/", "/aweme/v1/web/comment/list/reply/"] {
             guard let r = try? await get(path, extra, referer: host + "/video/" + awemeID), r.status == 200, !r.data.isEmpty,
-                  let p = try? JSONDecoder().decode(DYRawCommentPage.self, from: r.data), (p.status_code ?? 0) == 0,
+                  let p = try? await DYDecode.json(DYRawCommentPage.self, from: r.data), (p.status_code ?? 0) == 0,
                   p.comments != nil else { continue }
             let items = (p.comments ?? []).map { $0.model(topLevel: false) }
             DYLiveModel.log("DDNATIVE reply ok n=\(items.count) ms=\(r.ms)")

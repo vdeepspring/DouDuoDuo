@@ -458,7 +458,7 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
         }
         #endif
         let args: [String: Any] = ["refresh": String(refreshIndex)]
-        let p = try JSONDecoder().decode(DYFeedPage.self, from: try await call(Self.tabFeedJS, args: args))
+        let p = try await DYDecode.json(DYFeedPage.self, from: try await call(Self.tabFeedJS, args: args))
         DYLiveModel.log("DDFEED idx=\(refreshIndex) \(p.diag ?? "-") more=\(p.hasMore) msg=\(p.msg ?? "-")")
         if let mix = p.mix { DYLiveModel.log("DDFEEDMIX idx=\(refreshIndex) \(mix)") }
         guard p.status == 200 else { throw DYError.blocked("HTTP \(p.status)") }
@@ -661,7 +661,7 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
         if DYNative.enabled, let p = await DYNative.comments(id, cursor: cursor, insert: insert) { return p }
         if DYNative.nativeOnly { throw DYError.bad("原生接口失败：评论") }
         let d = try await call(Self.commentJS, args: ["id": id, "cursor": String(cursor), "ins": insert ?? ""])
-        let p = try JSONDecoder().decode(DYCommentPage.self, from: d)
+        let p = try await DYDecode.json(DYCommentPage.self, from: d)
         guard p.status == 200 else { throw DYError.blocked("HTTP \(p.status)") }
         let withImg = p.items.filter { !($0.images ?? []).isEmpty }.count
         let withStk = p.items.filter { $0.sticker != nil }.count
@@ -755,7 +755,7 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
             return DYFollowLiveResult(kind: .requestFailed, items: [], status: -1, stats: nil)
         }
         do {
-            let page = try JSONDecoder().decode(DYFollowLivePayload.self, from: data)
+            let page = try await DYDecode.json(DYFollowLivePayload.self, from: data)
             let items = DYFollowLiveIdentity.unique(page.items, id: \.id, webRid: \.webRid)
             let kind = DYFollowLiveClassify.kind(status: page.status, itemCount: items.count, stats: page.stats)
             let stats = page.stats
@@ -781,7 +781,7 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
             return DYFollowLiveResult(kind: .requestFailed, items: [], status: -1, stats: nil)
         }
         do {
-            let page = try JSONDecoder().decode(DYFollowLivePayload.self, from: data)
+            let page = try await DYDecode.json(DYFollowLivePayload.self, from: data)
             let decoded = DYFollowLiveClassify.kind(status: page.status, itemCount: page.items.count, stats: page.stats)
             let playable = page.items.filter { !$0.liveStreams.isEmpty }
             let kind: DYFollowLiveKind = decoded == .rooms && playable.isEmpty ? .filtered : decoded
@@ -802,8 +802,8 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
         let generation = liveCursorGeneration
         if let zone {
             let d = try await callLive(Self.zoneJS, args: ["partition": zone.id, "ptype": zone.type, "offset": String(liveOffset)])
+            let p = try await DYDecode.json(DYLiveResp.self, from: d)
             guard liveCursorGeneration == generation else { return [] }
-            let p = try JSONDecoder().decode(DYLiveResp.self, from: d)
             guard p.status == 200 else {
                 throw DYError.bad("专区连接失败（HTTP \(p.status)），可打开网页版检查或返回推荐直播")
             }
@@ -811,8 +811,8 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
             return p.items
         }
         let d = try await call(Self.liveJS, args: ["maxtime": liveMaxTime])
+        let p = try await DYDecode.json(DYLiveResp.self, from: d)
         guard liveCursorGeneration == generation else { return [] }
-        let p = try JSONDecoder().decode(DYLiveResp.self, from: d)
         guard p.status == 200 else { throw DYError.blocked("HTTP \(p.status)") }
         liveMaxTime = String(Int(Date().timeIntervalSince1970))
         return p.items

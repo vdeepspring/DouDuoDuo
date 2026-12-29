@@ -12,8 +12,6 @@ final class DYNativeJS {
     /// 跟 DYNative 同口径：原生登录会话用登录时的 Windows Chrome，网页登录会话用 Mac Safari
     static var userAgent: String { DYNative.userAgent }
 
-    private let vm = JSVirtualMachine()!
-
     /// 判定一段脚本能否在原生引擎里跑：不发 POST、不碰页面（DOM / 安全 SDK / window 全局）。
     /// 返回用于日志的短名（脚本首行的接口路径），nil = 必须走网页。结果按脚本文本缓存。
     private static var nameCache: [Int: String?] = [:]
@@ -58,9 +56,77 @@ final class DYNativeJS {
         return result
     }
 
+    /// 一次脚本跑完的结果。text 为 nil = 没跑成
+    private struct Outcome: @unchecked Sendable {
+        var text: String?
+        /// 返回内容顶层的 HTTP 状态；内容不是对象时为 nil
+        var status: Int?
+        var noItems = false
+    }
+
     /// 跑一段脚本：prelude（req 等辅助）+ body。返回脚本 return 的字符串。
     /// nil = 原生这次跑不了（脚本异常 / 超时 / 不是字符串），调用方回落网页。
     func run(prelude: String, body: String, args: [String: Any], name: String) async -> String? {
+        let boxed = Args(value: args)
+        let out = await withCheckedContinuation { (cont: CheckedContinuation<Outcome, Never>) in
+            Self.queue.async { Self.execute(prelude: prelude, body: body, args: boxed.value, name: name) { cont.resume(returning: $0) } }
+        }
+        guard let text = out.text else { return nil }
+        // 只走原生模式，或原生票据写请求：绝不回落到 Safari 网页环境（避免双端 UA 混用触发风控 / 掉登录）
+        if DYNative.nativeOnly || (Self.isWrite(body) && DYNativeTicket.hasTicket) { return text }
+        // 原生拿到的是「被拦 / 空列表」时不当成功：交给网页再取一次（网页有完整的安全 SDK 环境）
+        if let s = out.status, s != 200 {
+            DYLiveModel.log("DDNATIVEJS \(name) fallback status=\(s)")
+            return nil
+        }
+        if out.noItems, name.contains("/tab/feed/") || name.contains("/search/") {
+            DYLiveModel.log("DDNATIVEJS \(name) fallback empty")
+            return nil
+        }
+        return text
+    }
+
+    private struct Args: @unchecked Sendable { let value: [String: Any] }
+
+    /// 脚本只在这条线程上跑：接口原文动辄几百 KB，JSON.parse、裁剪、再拼回字符串都在里面，放主线程会顶掉换条那一帧。
+    /// ⚠️ 只有脚本在这里。拼参数、签名、带 cookie、发请求仍在主线程的 perform 里，一步没变
+    /// ⚠️ 必须是一条固定不换的线程，不能用 DispatchQueue：队列每次借到的线程不一样，
+    /// 模拟器里进直播 9 次崩 4 次（KERN_PROTECTION_FAILURE，跳进 JIT 代码时没有执行权限）
+    nonisolated private static let queue = ScriptThread()
+
+    private final class ScriptThread: @unchecked Sendable {
+        private let loop: CFRunLoop
+        init() {
+            let ready = DispatchSemaphore(value: 0)
+            nonisolated(unsafe) var made: CFRunLoop!
+            let t = Thread {
+                made = CFRunLoopGetCurrent()
+                RunLoop.current.add(NSMachPort(), forMode: .default)   // 没有活也不退出
+                ready.signal()
+                while true { autoreleasepool { _ = RunLoop.current.run(mode: .default, before: .distantFuture) } }
+            }
+            t.name = "douduo.native-js"
+            t.qualityOfService = .userInitiated
+            t.stackSize = 4 << 20
+            t.start()
+            ready.wait()
+            loop = made
+        }
+        /// 按调用先后一个个跑
+        func async(_ work: @escaping () -> Void) {
+            CFRunLoopPerformBlock(loop, CFRunLoopMode.defaultMode.rawValue) { autoreleasepool(invoking: work) }
+            CFRunLoopWakeUp(loop)
+        }
+        func async(after seconds: Double, _ work: @escaping () -> Void) {
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + seconds) { self.async(work) }
+        }
+    }
+    /// 只在 queue 上用
+    nonisolated(unsafe) private static let vm = JSVirtualMachine()!
+
+    /// 在 queue 上调用；done 只回调一次，也在 queue 上
+    nonisolated private static func execute(prelude: String, body: String, args: [String: Any], name: String,
+                                            done finish: @escaping (Outcome) -> Void) {
         let ctx = JSContext(virtualMachine: vm)!
         var jsError: String?
         ctx.exceptionHandler = { _, e in jsError = e?.toString() }
@@ -71,8 +137,12 @@ final class DYNativeJS {
                 let bodyStr = (body?.isString == true) ? body?.toString() : nil
                 let hdr = (headers?.isObject == true ? headers?.toDictionary() as? [String: Any] : nil) ?? [:]
                 Task { @MainActor in
-                    let r = await DYNativeJS.perform(method: method, path: path, body: bodyStr, headers: hdr)
-                    resolve?.call(withArguments: [r])
+                    let reply = Args(value: await DYNativeJS.perform(method: method, path: path, body: bodyStr, headers: hdr))
+                    queue.async {
+                        var r = reply.value
+                        if let raw = r["t"] as? Data { r["t"] = String(decoding: raw, as: UTF8.self) }
+                        resolve?.call(withArguments: [r])
+                    }
                 }
             }
             return promise!
@@ -80,18 +150,20 @@ final class DYNativeJS {
         ctx.setObject(req, forKeyedSubscript: "__ddNativeReq" as NSString)
         // setTimeout：脚本里只用来做超时兜底，用 GCD 实现
         let setTimeout: @convention(block) (JSValue, Double) -> Void = { fn, ms in
-            DispatchQueue.main.asyncAfter(deadline: .now() + max(0, ms) / 1000) { fn.call(withArguments: []) }
+            queue.async(after: max(0, ms) / 1000) { fn.call(withArguments: []) }
         }
         ctx.setObject(setTimeout, forKeyedSubscript: "setTimeout" as NSString)
         ctx.evaluateScript("var clearTimeout = function(){}; var console = { log: function(){}, warn: function(){}, error: function(){} };")
         ctx.evaluateScript(Self.urlSearchParamsPolyfill)
+        // 脚本最后都是 return JSON.stringify({status, items, …})：拼字符串时顺手记下状态和条数，不用为了看这两个值再把整份解一遍
+        ctx.evaluateScript(Self.noteReplyJS)
 
         // 现有 prelude 里的 req 是 XHR 版；用原生版覆盖它（同名 const 不能重声明，所以把 prelude 里的 req 改名）
         let patched = prelude.replacingOccurrences(of: "const req = (method, path, body, headers = {}) => new Promise(",
                                                    with: "const __ddWebReq = (method, path, body, headers = {}) => new Promise(")
         guard patched != prelude else {
             DYLiveModel.log("DDNATIVEJS \(name) prelude-mismatch")
-            return nil
+            return finish(Outcome())
         }
         let argNames = args.keys.sorted()
         // 原生引擎里没有安全 SDK：写接口签名由 Swift 补，脚本里的 sdkReady() 直接视为就绪
@@ -100,50 +172,52 @@ final class DYNativeJS {
         let fn = "(async function(\(argNames.joined(separator: ","))) {\nconst req = (m, p, b, h) => __ddNativeReq(m, p, b === undefined ? null : b, h || {});\n\(nativePrelude)\n\(body)\n})"
         guard let f = ctx.evaluateScript(fn), !f.isUndefined, jsError == nil else {
             DYLiveModel.log("DDNATIVEJS \(name) compile-error \(String((jsError ?? "?").prefix(120)))")
-            return nil
+            return finish(Outcome())
         }
         let argv: [Any] = argNames.map { args[$0] ?? NSNull() }
         guard let p = f.call(withArguments: argv), jsError == nil else {
             DYLiveModel.log("DDNATIVEJS \(name) call-error \(String((jsError ?? "?").prefix(120)))")
-            return nil
+            return finish(Outcome())
         }
         let t0 = Date()
-        let out: String? = await withCheckedContinuation { (cont: CheckedContinuation<String?, Never>) in
-            var done = false
-            let ok: @convention(block) (JSValue) -> Void = { v in
-                guard !done else { return }; done = true
-                cont.resume(returning: v.isString ? v.toString() : nil)
-            }
-            let fail: @convention(block) (JSValue) -> Void = { e in
-                guard !done else { return }; done = true
-                jsError = e.toString()
-                cont.resume(returning: nil)
-            }
-            p.invokeMethod("then", withArguments: [unsafeBitCast(ok, to: AnyObject.self), unsafeBitCast(fail, to: AnyObject.self)])
-            DispatchQueue.main.asyncAfter(deadline: .now() + 20) {
-                guard !done else { return }; done = true
-                jsError = "timeout"
-                cont.resume(returning: nil)
-            }
+        var done = false
+        func end(_ out: Outcome) {
+            guard !done else { return }; done = true
+            DYLiveModel.log("DDNATIVEJS \(name) \(out.text != nil ? "ok" : "fail \(String((jsError ?? "nil").prefix(100)))") ms=\(Int(Date().timeIntervalSince(t0) * 1000))")
+            finish(out)
         }
-        DYLiveModel.log("DDNATIVEJS \(name) \(out != nil ? "ok" : "fail \(String((jsError ?? "nil").prefix(100)))") ms=\(Int(Date().timeIntervalSince(t0) * 1000))")
-        guard let out else { return nil }
-        // 只走原生模式，或原生票据写请求：绝不回落到 Safari 网页环境（避免双端 UA 混用触发风控 / 掉登录）
-        if DYNative.nativeOnly || (Self.isWrite(body) && DYNativeTicket.hasTicket) { return out }
-        // 原生拿到的是「被拦 / 空列表」时不当成功：交给网页再取一次（网页有完整的安全 SDK 环境）
-        if let d = out.data(using: .utf8), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
-            if let s = o["status"] as? Int, s != 200 {
-                DYLiveModel.log("DDNATIVEJS \(name) fallback status=\(s)")
-                return nil
+        let ok: @convention(block) (JSValue) -> Void = { v in
+            guard v.isString, let text = v.toString() else { return end(Outcome()) }
+            var out = Outcome(text: text)
+            // 记下的那份就是返回的这份才算数
+            if let note = v.context.objectForKeyedSubscript("__ddReply"), note.objectForKeyedSubscript("text")?.isEqual(to: v) == true {
+                if let s = note.objectForKeyedSubscript("status"), s.isNumber { out.status = Int(s.toInt32()) }
+                out.noItems = note.objectForKeyedSubscript("items")?.toInt32() == 0
             }
-            if let items = o["items"] as? [Any], items.isEmpty,
-               name.contains("/tab/feed/") || name.contains("/search/") {
-                DYLiveModel.log("DDNATIVEJS \(name) fallback empty")
-                return nil
-            }
+            end(out)
         }
-        return out
+        let fail: @convention(block) (JSValue) -> Void = { e in
+            if !done { jsError = e.toString() }
+            end(Outcome())
+        }
+        p.invokeMethod("then", withArguments: [unsafeBitCast(ok, to: AnyObject.self), unsafeBitCast(fail, to: AnyObject.self)])
+        queue.async(after: 20) {
+            if !done { jsError = "timeout" }
+            end(Outcome())
+        }
     }
+
+    /// items 不是数组时记 -1
+    nonisolated static let noteReplyJS = #"""
+    (function(g){
+      const raw = JSON.stringify;
+      JSON.stringify = function (v) {
+        const text = raw.apply(JSON, arguments);
+        if (v && typeof v === 'object' && !Array.isArray(v)) g.__ddReply = { text: text, status: v.status, items: Array.isArray(v.items) ? v.items.length : -1 };
+        return text;
+      };
+    })(this);
+    """#
 
     /// 真正发请求：GET 签 a_bogus；POST 不允许（只读引擎）
     /// 脚本里的公共参数写死的是 Mac Safari。原生扫码登录的会话要换成登录时的 Windows Chrome 环境，
@@ -252,14 +326,14 @@ final class DYNativeJS {
                 let why = String(String(decoding: d.prefix(80), as: UTF8.self).filter { $0.isASCII && !$0.isNewline })
                 DYLiveModel.log("DDNATIVEJS http=\(code) path=\(comps.path) why=\(why)")
             }
-            return ["s": h?.statusCode ?? -1, "t": String(decoding: d, as: UTF8.self), "u": url.absoluteString, "h": "\n" + hs]
+            return ["s": h?.statusCode ?? -1, "t": d, "u": url.absoluteString, "h": "\n" + hs]
         } catch {
             return ["s": (error as? URLError)?.code == .timedOut ? -2 : -1, "t": ""]
         }
     }
 
     /// JavaScriptCore 没有 URLSearchParams，脚本里大量用它拼参数
-    static let urlSearchParamsPolyfill = #"""
+    nonisolated static let urlSearchParamsPolyfill = #"""
     (function(g){
       if (g.URLSearchParams) return;
       function enc(s){ return encodeURIComponent(s).replace(/[!'()~]/g, function(c){ return '%' + c.charCodeAt(0).toString(16).toUpperCase(); }).replace(/%20/g, '+'); }

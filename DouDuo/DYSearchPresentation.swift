@@ -371,7 +371,7 @@ extension DouyinBridge {
     func searchGeneral(_ kw: String, offset: String) async throws -> (items: [DYAweme], users: [DYSearchUser], guide: [String], cursor: String, hasMore: Bool) {
         let t0 = Date()
         let d = try await DYSearchGate.fetch(key: "general|\(kw)|\(offset)") { [self] in try await self.call(Self.searchGeneralJS, args: ["kw": kw, "cursor": offset]) }
-        let p = try JSONDecoder().decode(DYSearchGeneralPage.self, from: d)
+        let p = try await DYDecode.json(DYSearchGeneralPage.self, from: d)
         DYLiveModel.log("DDSEARCH tab=general off=\(offset.split(separator: "|").first ?? "") http=\(p.status) code=\(p.code.map(String.init) ?? "-") n=\(p.items.count) users=\(p.users.count) guide=\(p.guide.count) ms=\(Int(Date().timeIntervalSince(t0) * 1000)) \(p.diag?.text ?? "")")
         if let e = Self.searchError(status: p.status, code: p.code, msg: p.msg) { throw e }
         return (p.items, p.users, p.guide, p.cursor, p.hasMore)
@@ -379,7 +379,7 @@ extension DouyinBridge {
 
     func searchUsers(_ kw: String, offset: String) async throws -> (items: [DYSearchUser], cursor: String, hasMore: Bool) {
         let d = try await DYSearchGate.fetch(key: "user|\(kw)|\(offset)") { [self] in try await self.call(Self.searchUserJS, args: ["kw": kw, "cursor": offset]) }
-        let p = try JSONDecoder().decode(DYSearchUserPage.self, from: d)
+        let p = try await DYDecode.json(DYSearchUserPage.self, from: d)
         DYLiveModel.log("DDSEARCH tab=user off=\(offset.split(separator: "|").first ?? "") http=\(p.status) code=\(p.code.map(String.init) ?? "-") n=\(p.items.count) \(p.diag?.text ?? "")")
         if let e = Self.searchError(status: p.status, code: p.code, msg: p.msg) { throw e }
         return (p.items, p.cursor, p.hasMore)
@@ -395,7 +395,7 @@ extension DouyinBridge {
 
     func searchLive(_ kw: String, offset: String) async throws -> (items: [DYLiveRoom], cursor: String, hasMore: Bool) {
         let d = try await DYSearchGate.fetch(key: "live|\(kw)|\(offset)") { [self] in try await self.call(Self.searchLiveJS, args: ["kw": kw, "cursor": offset]) }
-        let p = try JSONDecoder().decode(DYSearchLivePage.self, from: d)
+        let p = try await DYDecode.json(DYSearchLivePage.self, from: d)
         DYLiveModel.log("DDSEARCH tab=live off=\(offset.split(separator: "|").first ?? "") http=\(p.status) code=\(p.code.map(String.init) ?? "-") n=\(p.items.count) \(p.diag?.text ?? "")")
         if let e = Self.searchError(status: p.status, code: p.code, msg: p.msg) { throw e }
         return (p.items, p.cursor, p.hasMore)

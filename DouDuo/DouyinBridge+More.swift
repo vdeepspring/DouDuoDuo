@@ -185,7 +185,7 @@ extension DouyinBridge {
     func notices(group: Int, maxTime: Int, markRead: Bool = false, minTime: Int = 0) async throws -> (items: [DYNotice], maxTime: Int, hasMore: Bool) {
         let d = try await call(Self.noticeListJS, args: ["group": String(group), "maxTime": String(maxTime), "markRead": markRead ? "1" : "0", "minTime": String(minTime)], attempts: 1)
         let p: DYNoticePage
-        do { p = try JSONDecoder().decode(DYNoticePage.self, from: d) } catch {
+        do { p = try await DYDecode.json(DYNoticePage.self, from: d) } catch {
             DYLiveModel.log("DDNOTICE decode-fail group=\(group) \(String(describing: error).prefix(300))")
             throw error
         }
@@ -232,7 +232,7 @@ extension DouyinBridge {
 
     func userPosts(_ sec: String, cursor: String) async throws -> (items: [DYAweme], cursor: String, hasMore: Bool) {
         let d = try await call(Self.authorPostJS, args: ["sec": sec, "cursor": cursor], attempts: 1)
-        let p = try JSONDecoder().decode(DYMoreList.self, from: d)
+        let p = try await DYDecode.json(DYMoreList.self, from: d)
         if p.code == 8 { throw DYError.bad("抖音未登录") }
         guard p.status == 200 else { throw DYError.blocked(p.msg ?? "HTTP \(p.status)") }
         return (p.items, p.cursor, p.hasMore)

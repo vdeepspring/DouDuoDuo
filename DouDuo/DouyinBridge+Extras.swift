@@ -16,7 +16,7 @@ extension DouyinBridge {
         } else {
             d = try await call(js, args: args)
         }
-        let p = try JSONDecoder().decode(DYListPage.self, from: d)
+        let p = try await DYDecode.json(DYListPage.self, from: d)
         if p.code == 8 || p.code == 2483 || (p.msg ?? "").contains("未登录") || (p.msg ?? "").contains("请先登录") {
             throw DYError.bad(js == Self.searchJS ? DYSearchGate.loginRequiredMessage : "抖音未登录：请在「我的」中登录后重试")
         }
@@ -106,7 +106,7 @@ extension DouyinBridge {
     /// 评论表情列表（抖音官方表情包，214 个；displayName 形如 [微笑]，发送时就发这个文本）
     func emojiList() async -> [DYEmoji] {
         guard let d = try? await call(Self.emojiJS, args: [:], attempts: 2),
-              let r = try? JSONDecoder().decode(DYEmojiResp.self, from: d) else { return [] }
+              let r = try? await DYDecode.json(DYEmojiResp.self, from: d) else { return [] }
         let items = r.items.filter { !$0.displayName.isEmpty }
         #if DEBUG
         DYLiveModel.log("DDEMOJI status=\(r.status) n=\(items.count) hasUrl=\(items.filter { $0.url != nil }.count)")
@@ -145,7 +145,7 @@ extension DouyinBridge {
 
     func danmaku(_ id: String, durationMs: Int) async throws -> [DYDanmaku] {
         let d = try await call(Self.danmakuJS, args: ["id": id, "dur": String(max(durationMs, 15000))], attempts: 1)
-        let r = try JSONDecoder().decode(DYDanmakuPage.self, from: d)
+        let r = try await DYDecode.json(DYDanmakuPage.self, from: d)
         return r.items.sorted { $0.offset < $1.offset }
     }
 
@@ -154,7 +154,7 @@ extension DouyinBridge {
         let d = try await call(Self.danmakuWindowJS,
                                args: ["id": id, "from": String(startMs), "to": String(endMs), "dur": String(durationMs)],
                                attempts: 1)
-        let r = try JSONDecoder().decode(DYDanmakuPage.self, from: d)
+        let r = try await DYDecode.json(DYDanmakuPage.self, from: d)
         return r.items.sorted { $0.offset < $1.offset }
     }
 
@@ -200,7 +200,7 @@ extension DouyinBridge {
         if DYNative.enabled, let p = await DYNative.replies(id, commentID: commentID, cursor: cursor) { return p }
         if DYNative.nativeOnly { throw DYError.bad("原生接口失败：回复") }
         let d = try await call(Self.replyJS, args: ["id": id, "cid": commentID, "cursor": String(cursor)], attempts: 1)
-        let p = try JSONDecoder().decode(DYReplyPage.self, from: d)
+        let p = try await DYDecode.json(DYReplyPage.self, from: d)
         guard p.status == 200 else { throw DYError.blocked(p.msg ?? "HTTP \(p.status)") }
         return (p.items, p.cursor, p.hasMore)
     }

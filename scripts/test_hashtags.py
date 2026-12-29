@@ -140,6 +140,7 @@ enum DYLiveModel { static func log(_ s: String) {} }
 enum DYSearchGate { static let loginRequiredMessage = "抖音未登录：搜索需要先登录，请在「我的」中登录后重试"; static func fetch(key: String, _ op: () async throws -> Data) async throws -> Data { try await op() } }
 __PAGE__
 __ERROR__
+__DECODE__
 final class DouyinBridge {
     static let searchJS = "search"
     var response = Data()
@@ -181,6 +182,7 @@ __METHOD__
 }
 '''
         harness = harness.replace('__PAGE__', page).replace('__ERROR__', error).replace('__METHOD__', method)
+        harness = harness.replace('__DECODE__', (ROOT / 'DouDuo/DYDecode.swift').read_text().replace('import Foundation', ''))
         with tempfile.TemporaryDirectory(prefix='douduo-search-response-') as folder:
             folder = Path(folder)
             (folder / 'Verify.swift').write_text(harness)

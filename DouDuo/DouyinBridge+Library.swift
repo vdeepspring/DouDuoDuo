@@ -92,7 +92,7 @@ extension DouyinBridge {
 
     private func page<T: Decodable>(_ js: String, _ args: [String: Any], _: T.Type) async throws -> (items: [T], cursor: String, hasMore: Bool) {
         let d = try await call(js, args: args, attempts: 2)
-        let p = try JSONDecoder().decode(DYPageResp<T>.self, from: d)
+        let p = try await DYDecode.json(DYPageResp<T>.self, from: d)
         if p.code == 8 || (p.msg ?? "").contains("未登录") { throw DYError.bad("抖音未登录：请在「我的」中登录后重试") }
         guard p.status == 200 else { throw DYError.blocked(p.msg ?? "HTTP \(p.status)") }
         if let c = p.code, c != 0 { throw DYError.bad(p.msg?.isEmpty == false ? p.msg! : "抖音返回 \(c)") }

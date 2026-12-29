@@ -13,7 +13,7 @@ extension DouyinBridge {
         let started = Date()
         let d = try await call(Self.relatedJS, args: ["id": id, "kind": kind], attempts: 1)
         if let c = DYNative.lastReadCaptcha, c.at >= started, c.path.contains("/related/recommend/") { throw DYGalleryError.verify }
-        let p = try JSONDecoder().decode(GalleryPage.self, from: d)
+        let p = try await DYDecode.json(GalleryPage.self, from: d)
         DYLiveModel.log("\(kind == "video" ? "DDRELATED" : "DDGALLERYMIX") http=\(p.status) code=\(p.code ?? -1) raw=\(p.raw) \(kind)=\(p.items.count)")
         guard p.status == 200, let code = p.code else { throw DYError.blocked("HTTP \(p.status)") }
         guard code == 0 || code == 4 else { throw DYError.bad("相似推荐返回 \(code)") }

@@ -70,7 +70,7 @@ extension DouyinBridge {
                                           "offset": String(cursor.offset),
                                           "maxTime": String(cursor.maxTime),
                                           "minTime": String(cursor.minTime)])
-        let p = try JSONDecoder().decode(DYRelationPage.self, from: d)
+        let p = try await DYDecode.json(DYRelationPage.self, from: d)
         if p.code == 8 || (p.msg ?? "").contains("未登录") { throw DYError.bad("抖音未登录：右上「我的」→ 登录") }
         guard p.status == 200 else { throw DYError.blocked("HTTP \(p.status)") }
         // 翻页游标按接口实测口径（模拟器真机探针，2026-11）：
