@@ -18,6 +18,15 @@ final class DYCommentDrag {
     private(set) var edgeInset: CGFloat = 0
     /// 手指拖着，或松手后还没停稳
     private(set) var moving = false
+    /// 已经决定关掉，面板正在滑走：环境光、按钮、文案这时就位，被面板盖着的部分随它滑走露出来
+    private(set) var leaving = false
+    private(set) var axis = Axis.vertical
+    /// 正在写评论：视频和评论都压暗，点暗处收起输入卡片
+    var composing = false
+    @ObservationIgnored var closeComposer: (() -> Void)?
+    /// 面板停在原位时的外框（全局坐标），露出按钮时按它裁
+    @ObservationIgnored fileprivate var panelFrame = CGRect.zero
+    @ObservationIgnored fileprivate var panelTravel: CGFloat = 0
 
     /// 屏幕上这一帧实际画到的进度。动画中途按住时从这里接着拖，不跳
     @ObservationIgnored fileprivate var shownPull: CGFloat = 0
@@ -29,6 +38,7 @@ final class DYCommentDrag {
     /// 最近一次拖到底关掉的时刻：面板已经不在屏幕上，按钮列不用再等它
     private static var lastCommit = Date.distantPast
     static var justCommitted: Bool { Date().timeIntervalSince(lastCommit) < 0.1 }
+    static var recentlyCommitted: Bool { Date().timeIntervalSince(lastCommit) < 0.3 }
 
     func paneChanged(open: Bool, width: CGFloat, animated: Bool) {
         if open { paneWidth = width }
@@ -38,6 +48,7 @@ final class DYCommentDrag {
         guard side != target else { return }
         token += 1
         let mine = token
+        if leaving { leaving = false }
         curve = animated ? DYMotion.panel : nil
         moving = animated
         withAnimation(curve) { side = target }
@@ -51,7 +62,14 @@ final class DYCommentDrag {
     }
 
     /// 从下面弹出的评论重新打开：上次拉到底的进度清掉
+    /// 下面那块面板带滑入动画，量出来的是滑到半路的位置，直接用排版算好的
+    func panelPlaced(top: CGFloat, travel: CGFloat) {
+        panelFrame = CGRect(x: 0, y: top, width: 0, height: travel)
+        panelTravel = travel
+    }
+
     func reopened() {
+        if leaving { leaving = false }
         guard pull != 0 else { return }
         token += 1
         moving = false
@@ -62,6 +80,7 @@ final class DYCommentDrag {
     func begin(_ axis: Axis) {
         token += 1
         if !moving { moving = true }
+        if leaving { leaving = false }
         curve = nil
         base = axis == .vertical ? shownPull : 1 - shownSide
         set(axis, base)
@@ -94,6 +113,7 @@ final class DYCommentDrag {
         token += 1
         let mine = token
         if !moving { moving = true }
+        if self.axis != axis { self.axis = axis }
         let now = closed(axis)
         let remaining = (close ? 1 - now : now) * travel
         let seconds = Self.settleSeconds(remaining: remaining, velocity: close ? velocity : -velocity)
@@ -101,11 +121,16 @@ final class DYCommentDrag {
             : .timingCurve(1.0 / 3, 1, 2.0 / 3, 1, duration: seconds)
         self.curve = curve
         guard let curve else {
+            leaving = close
             set(axis, close ? 1 : 0)
             finish(mine, close: close, commit: commit)
             return
         }
-        withAnimation(curve) { set(axis, close ? 1 : 0) }
+        // 两样必须一次改完：分两次的话，后改的进度会漏掉，画面停在松手的位置
+        withAnimation(curve) {
+            leaving = close
+            set(axis, close ? 1 : 0)
+        }
         // 缓出的最后一小段只剩一两个点的位移，等它走完按钮就回来得慢：关掉时走到这里就撤面板
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(close ? seconds * 0.85 : seconds))
@@ -121,6 +146,12 @@ final class DYCommentDrag {
         var instant = Transaction(animation: nil)
         instant.disablesAnimations = true
         withTransaction(instant) { commit() }
+        // 外层「评论已关」晚一帧传到时，按钮不能先灭一下
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard let self, self.token == mine else { return }
+            self.leaving = false
+        }
         // pull 先留在 1：外层状态晚一帧传到视频页时，画面不会弹回评论上方
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
@@ -192,6 +223,7 @@ struct DYDragShift: ViewModifier {
         } else {
             content.modifier(DYRecordedOffset(progress: drag.side, offset: { CGSize(width: on ? travel * (1 - $0) : 0, height: 0) },
                                               record: { drag.shownSide = $0 }))
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { if on { drag.panelFrame = $0; drag.panelTravel = travel } }
         }
     }
 }
@@ -201,6 +233,76 @@ struct DYPaneFeedShift: ViewModifier {
     let drag: DYCommentDrag
     func body(content: Content) -> some View {
         content.offset(x: -drag.paneWidth / 2 * drag.side)
+    }
+}
+
+/// 视频页往左让的那一半，按钮和文案不跟着让：一直待在关掉评论后的位置
+struct DYPaneStay: ViewModifier {
+    @Environment(\.dyCommentDrag) private var drag
+    func body(content: Content) -> some View {
+        let side = drag?.side ?? 0
+        let half = (drag?.paneWidth ?? 0) / 2
+        content
+            .modifier(DYRecordedOffset(progress: side, offset: { CGSize(width: half * $0, height: 0) }, record: { _ in }))
+            .animation(drag?.curve, value: side)
+    }
+}
+
+/// 评论开着时藏起来（只藏不拆）。决定关掉后当场就位，不淡入：画在面板下面的自然被盖着，
+/// 画在面板上面的（首页按钮列、频道栏）按面板的边裁掉，看着也是随面板滑走露出来
+struct DYCommentReveal: ViewModifier {
+    let hidden: Bool
+    let drag: DYCommentDrag?
+    var clips = false
+    @State private var origin = CGPoint.zero
+
+    func body(content: Content) -> some View {
+        let leaving = drag?.leaving ?? false
+        let shown = !hidden || leaving
+        content
+            .opacity(shown ? 1 : 0)
+            .animation(nil, value: shown)
+            .allowsHitTesting(!hidden)
+            .accessibilityHidden(hidden)
+            .modifier(DYPanelClip(drag: clips ? drag : nil, tracks: hidden, on: hidden && leaving, origin: origin))
+            .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { origin = $0 }
+    }
+}
+
+private struct DYPanelClip: ViewModifier {
+    let drag: DYCommentDrag?
+    let tracks: Bool
+    let on: Bool
+    let origin: CGPoint
+    func body(content: Content) -> some View {
+        // 藏着的时候也跟着走，松手那一刻才能从手指的位置接上
+        let closed: CGFloat = tracks ? drag.map { $0.axis == .vertical ? $0.pull : 1 - $0.side } ?? 1 : 1
+        content
+            .clipShape(DYPanelEdge(closed: closed, on: on && drag != nil, vertical: drag?.axis != .horizontal,
+                                   frame: (drag?.panelFrame ?? .zero).offsetBy(dx: -origin.x, dy: -origin.y),
+                                   travel: drag?.panelTravel ?? 0))
+            .animation(drag?.curve, value: closed)
+    }
+}
+
+/// 面板没盖住的那一块
+private struct DYPanelEdge: Shape {
+    var closed: CGFloat
+    let on: Bool
+    let vertical: Bool
+    let frame: CGRect
+    let travel: CGFloat
+    var animatableData: CGFloat {
+        get { closed }
+        set { closed = newValue }
+    }
+    func path(in rect: CGRect) -> Path {
+        var area = rect.insetBy(dx: -200, dy: -200)
+        guard on else { return Path(area) }
+        let left = travel * (1 - closed)
+        if vertical { area.size.height = max(0, frame.maxY - left - area.minY) }
+        else { area.size.width = max(0, frame.maxX - left - area.minX) }
+        return Path(area)
     }
 }
 

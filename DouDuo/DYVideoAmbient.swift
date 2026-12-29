@@ -591,18 +591,19 @@ struct DYAmbientStage: View {
     let videoAspect: Double
     let fills: Bool
     let running: Bool
-    /// 评论打开、画面已缩到上方时的那一块（全局坐标）；nil 是平时
-    var commentFrame: CGRect? = nil
+    /// 收评论途中画面还没回到原位：光跟着画面一起放大。lift 是评论在下面时的进度，side 是评论在右边时的
+    var lift: CGFloat = 0
+    var side: CGFloat = 0
+    var target: CGRect? = nil
+    var paneWidth: CGFloat = 0
     @Environment(\.dyHingeClosed) private var closed
 
     var body: some View {
         GeometryReader { g in
-            let lifted = commentFrame.map { Self.liftedRect(g.frame(in: .global), aspect: videoAspect, target: $0) }
-            DYAmbientLight(engine: engine, item: item,
-                           video: lifted ?? Self.videoRect(g.size, aspect: videoAspect, closed: closed, fills: fills), running: running)
-                // 只算评论上方这一块，多留一截垫在面板圆角后面
-                .frame(height: lifted.map { min(g.size.height, $0.maxY + DDTheme.sheetCornerRadius) } ?? g.size.height)
-                // 只有淡入淡出走动画；高度跟着动会露出一条切边
+            let rest = Self.videoRect(g.size, aspect: videoAspect, closed: closed, fills: fills)
+            DYAmbientLight(engine: engine, item: item, video: rest, running: running,
+                           current: moving(rest, page: g))
+                // 只有淡入淡出走动画；位置由外面逐帧给
                 .transaction { $0.animation = nil }
         }
         .allowsHitTesting(false)
@@ -615,13 +616,24 @@ struct DYAmbientStage: View {
         }
     }
 
-    /// 缩到评论上方后，画面在整页里的位置
-    static func liftedRect(_ page: CGRect, aspect: Double, target: CGRect) -> CGRect {
-        let fitted = DYVideoFit.contentSize(container: page.size, videoAspect: aspect, fillWidth: false)
-        let place = DYVideoFit.commentPlacement(viewport: page, fitted: fitted, target: target)
-        let s = CGSize(width: fitted.width * place.scale, height: fitted.height * place.scale)
-        return CGRect(x: page.width / 2 + place.offset.width - s.width / 2, y: page.height / 2 + place.offset.height - s.height / 2,
-                      width: s.width, height: s.height)
+    /// 这一帧画面实际在哪；停在原位时为 nil
+    private func moving(_ rest: CGRect, page: GeometryProxy) -> CGRect? {
+        let size = page.size
+        let center: CGPoint, shown: CGSize
+        if lift > 0, let target {
+            let fitted = DYVideoFit.contentSize(container: size, videoAspect: videoAspect, fillWidth: false)
+            let l = DYVideoFit.commentLift(viewport: page.frame(in: .global), fitted: fitted, rest: rest, target: target, progress: lift)
+            center = CGPoint(x: size.width / 2 + l.offset.width, y: size.height / 2 + l.offset.height)
+            shown = CGSize(width: fitted.width * l.scale, height: fitted.height * l.scale)
+        } else if side > 0 {
+            func scale(_ p: CGFloat) -> CGFloat {
+                DYVideoFit.paneLift(height: size.height, rest: size.width, pane: size.width - paneWidth, videoAspect: videoAspect, fillWidth: fills, progress: p)
+            }
+            let k = scale(side) / max(0.01, scale(0))
+            center = CGPoint(x: size.width / 2 + (rest.midX - size.width / 2) * k, y: size.height / 2 + (rest.midY - size.height / 2) * k)
+            shown = CGSize(width: rest.width * k, height: rest.height * k)
+        } else { return nil }
+        return CGRect(x: center.x - shown.width / 2, y: center.y - shown.height / 2, width: shown.width, height: shown.height)
     }
 
     /// 画面在整页里的位置（跟 DYClosedPortraitAlignment 同一套几何）
@@ -641,11 +653,13 @@ struct DYAmbientLight: UIViewRepresentable {
     let item: AVPlayerItem?
     let video: CGRect
     let running: Bool
+    var current: CGRect? = nil
 
     func makeUIView(context: Context) -> DYAmbientLightView { DYAmbientLightView(engine: engine) }
     func updateUIView(_ v: DYAmbientLightView, context: Context) {
         engine.use(item)
         v.video = video
+        v.current = current
         v.running = running
     }
     static func dismantleUIView(_ v: DYAmbientLightView, coordinator: ()) { v.running = false }
@@ -663,6 +677,8 @@ final class DYAmbientLightView: UIView {
     }
     private var background = false
     var video = CGRect.zero { didSet { if video != oldValue { setNeedsLayout() } } }
+    /// 画面正在移动时的实际位置：光条的图不重算，只把边拉到画面边上
+    var current: CGRect? { didSet { if current != oldValue { follow() } } }
     var running = false { didSet { if running != oldValue { sync() } } }
 
     init(engine: DYAmbientEngine) {
@@ -698,6 +714,29 @@ final class DYAmbientLightView: UIView {
         if DYAmbientMap.gaps(page: bounds.size, video: video) == .zero { show(nil, nil, [], bounds.size) }
     }
 
+    private func follow() {
+        guard !layers.isEmpty else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (l, strip) in zip(layers, laidOut) { l.frame = placed(strip.rect) }
+        CATransaction.commit()
+    }
+
+    /// 画面外侧那一段从页边拉到画面现在的边，画面内侧那一段（盖住接缝的）跟着画面缩放
+    private func placed(_ r: CGRect) -> CGRect {
+        guard let current else { return r }
+        func map(_ v: CGFloat, _ a0: CGFloat, _ a1: CGFloat, _ b0: CGFloat, _ b1: CGFloat, _ end: CGFloat) -> CGFloat {
+            if v <= a0 { return a0 > 0 ? v * b0 / a0 : b0 + v - a0 }
+            if v < a1 { return b0 + (v - a0) * (b1 - b0) / (a1 - a0) }
+            return end > a1 ? b1 + (v - a1) * (end - b1) / (end - a1) : b1 + v - a1
+        }
+        let x0 = map(r.minX, video.minX, video.maxX, current.minX, current.maxX, laidPage.width)
+        let x1 = map(r.maxX, video.minX, video.maxX, current.minX, current.maxX, laidPage.width)
+        let y0 = map(r.minY, video.minY, video.maxY, current.minY, current.maxY, laidPage.height)
+        let y1 = map(r.maxY, video.minY, video.maxY, current.minY, current.maxY, laidPage.height)
+        return CGRect(x: x0, y: y0, width: max(0, x1 - x0), height: max(0, y1 - y0))
+    }
+
     private func show(_ clear: CGImage?, _ solid: CGImage?, _ strips: [DYAmbientMap.Strip], _ page: CGSize) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -707,7 +746,7 @@ final class DYAmbientLightView: UIView {
             layers = strips.map { strip in
                 let l = CALayer(), r = strip.rect
                 l.isOpaque = strip.solid
-                l.frame = r
+                l.frame = placed(r)
                 l.contentsRect = CGRect(x: r.minX / page.width, y: r.minY / page.height, width: r.width / page.width, height: r.height / page.height)
                 l.contentsGravity = .resize
                 l.magnificationFilter = .linear

@@ -40,7 +40,22 @@ private struct DYHorizontalCommentCloseButton: UIViewRepresentable {
             positionButton()
         }
 
+        private var recheck: Task<Void, Never>?
+        /// 面板靠位移滑进来，手机开合时窗口也在动，这些都不会再触发布局：之后几次对一下位置，停稳了自然就准
+        private func recheckLater() {
+            recheck?.cancel()
+            recheck = Task { @MainActor [weak self] in
+                for ms in [150, 250, 400, 700] {
+                    try? await Task.sleep(for: .milliseconds(ms))
+                    guard !Task.isCancelled, let self, let window = self.window else { return }
+                    let frame = self.convert(self.bounds, to: window)
+                    if self.button.frame != frame { self.button.frame = frame }
+                }
+            }
+        }
+
         func positionButton() {
+            recheckLater()
             guard let window else {
                 button.removeFromSuperview()
                 return
@@ -71,9 +86,11 @@ private struct DYHorizontalCommentCloseButton: UIViewRepresentable {
 /// 真按钮挂在窗口上，不会跟着面板位移：面板在动的时候藏起来，由面板里同样的图标顶着
 private struct DYHorizontalCloseSlot: View {
     let drag: DYCommentDrag?
+    /// 写评论时整片压暗，窗口上那颗也要让到暗层下面
+    var covered = false
     let onClose: () -> Void
     var body: some View {
-        let moving = drag?.moving ?? false
+        let moving = drag?.moving ?? false || covered
         ZStack {
             DYHorizontalCommentCloseButton(tint: UIColor(Color.themeTextPrimary), hidden: moving, onClose: onClose)
             if moving {
@@ -129,12 +146,18 @@ struct DYCommentPanel: View {
     @State private var replyParent: String?
     @State private var highlight: String?
     @State private var focusMiss = false
-    @State private var showEmoji = false
-    @State private var showAt = false
     @State private var emojis: [DYEmoji] = []
-    @State private var friends: [DYFriend] = []
-    @State private var atLoading = false
-    @State private var atError: String?
+    /// 键盘上面那排：这次打开时最近用过的，点了不当场换位置
+    @State private var quickEmojis: [DYEmoji] = []
+    @State private var mode = DYComposerMode.closed
+    /// 收着时那一条有多高，列表底下照这个让位；升起来以后不再变，列表不会跟着跳
+    @State private var barHeight: CGFloat = 70
+    @State private var panelBottom: CGFloat = 0
+    /// 键盘占过的高度，表情面板跟它一样高，来回切不跳
+    @State private var keyboardHeight: CGFloat = 0
+    /// 从表情切回键盘，键盘还没升上来的那一小会儿：先占着位置
+    @State private var awaitsKeyboard = false
+    @Environment(\.dyCommentDrag) private var commentDrag
     @State private var sending = false
     /// 先上屏的本地评论（id 以 local- 开头）：发送中 / 失败可重发 / 结果不明
     @State private var pending: [String: DYPendingSend] = [:]
@@ -173,8 +196,6 @@ struct DYCommentPanel: View {
     /// 滚回去之前别让可见性回调把「最上面那条」改成第一条
     @State private var restoringScroll = false
     @FocusState private var inputFocused: Bool
-    /// 点评论 / 名字回复时自动弹出键盘
-    private let replyAutoKeyboard = true
 
     init(bridge: DouyinBridge, aweme: DYAweme, onClose: (() -> Void)?, focus: DYCommentFocus? = nil,
          fillsPane: Bool = false, trailingInset: CGFloat = 0, horizontalStatus: Bool = false,
@@ -194,9 +215,16 @@ struct DYCommentPanel: View {
         horizontalStatus ? max(trailingInset, 184) : trailingInset
     }
 
+    /// 点叉关：跟拖到底松手同一段收尾
+    private var close: (() -> Void)? {
+        guard let onClose else { return nil }
+        guard let commentPan else { return onClose }
+        return { commentPan.close() }
+    }
+
     private var captionHeader: some View {
         VStack(spacing: 0) {
-            DYVideoCaptionHeader(bridge: bridge, aweme: aweme, onClose: onClose,
+            DYVideoCaptionHeader(bridge: bridge, aweme: aweme, onClose: close,
                                  authorTrailingInset: max(0, headerTrailingInset - trailingInset),
                                  closeAtLeading: horizontalStatus,
                                  stacksAuthorInfo: horizontalStatus)
@@ -215,8 +243,8 @@ struct DYCommentPanel: View {
 
     @ViewBuilder
     private var closeButton: some View {
-        if !showsCaption, let onClose {
-            Button(action: onClose) {
+        if !showsCaption, let close {
+            Button(action: close) {
                 Image(systemName: "xmark").font(.subheadline.weight(.semibold))
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
@@ -232,8 +260,8 @@ struct DYCommentPanel: View {
             Group {
                 if horizontalStatus && !showsCaption {
                     HStack(spacing: 4) {
-                        if let onClose {
-                            DYHorizontalCloseSlot(drag: commentPan?.drag, onClose: onClose)
+                        if let close {
+                            DYHorizontalCloseSlot(drag: commentPan?.drag, covered: composing, onClose: close)
                         }
                         HStack(spacing: 0) {
                             commentTitle
@@ -276,14 +304,25 @@ struct DYCommentPanel: View {
         panelContent
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(fillsPane ? Color.ddBackground : .clear)   // 跟下面输入栏同色，不然中间有一道色差
-            .clipped()
+            .clipShape(panelShape)
+            .overlay {
+                Color.black.opacity(composing ? DYComposerMotion.shade : 0)
+                    .clipShape(panelShape)
+                    .contentShape(Rectangle())
+                    .onTapGesture { endComposing() }
+                    .allowsHitTesting(composing)
+                    .accessibilityHidden(true)
+            }
+            // 点击范围要在卡片之前定：放在后面，卡片伸出面板上沿的那一截就点不到
             .contentShape(Rectangle())
-            .gesture(DYCommentPanGesture(pan: commentPan, onClose: onClose))
+            .overlay(alignment: .bottom) { composer }
+            .gesture(DYCommentPanGesture(pan: commentPan, onClose: composing ? nil : onClose))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("douyin.comments.panel")
             .onGeometryChange(for: CGFloat.self) { geo in
                 DYDuoMetrics.bottomSafeAreaOverlap(in: geo)
             } action: { bottomSafeArea = $0 }
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { panelBottom = $0 }
             .onDisappear { saveCommentPosition() }
             .onReceive(bridge.$signReady) { ok in signDone(ok) }
     }
@@ -340,8 +379,6 @@ struct DYCommentPanel: View {
                     guard !showsCaption, let id = pendingRestoreID else { return }
                     await restoreCommentPosition(proxy, to: id)
                 }
-                .scrollDismissesKeyboard(.interactively)
-                .simultaneousGesture(TapGesture().onEnded { if inputFocused, !replyAutoKeyboard { inputFocused = false } })
                 .onChange(of: highlight) { _, h in
                     guard !showsCaption, let h else { return }
                     withAnimation(.snappy) { proxy.scrollTo(h, anchor: .center) }
@@ -354,12 +391,7 @@ struct DYCommentPanel: View {
                 restoringScroll = false
                 pendingRestoreID = nil
             }
-            VStack(spacing: 0) {
-                Divider()
-                inputBar
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            .background(fillsPane ? Color.ddBackground : .clear)
+            Color.clear.frame(height: barHeight)
         }
     }
 
@@ -398,15 +430,161 @@ struct DYCommentPanel: View {
     }
 
 
-    private var inputBar: some View {
+    private var composing: Bool { mode != .closed }
+    private var panelShape: UnevenRoundedRectangle {
+        let r = fillsPane ? 0 : DDTheme.sheetCornerRadius
+        return UnevenRoundedRectangle(topLeadingRadius: r, topTrailingRadius: r)
+    }
+    /// 键盘盖住面板多高
+    private var keyboardLift: CGFloat { DYKeyboardFrame.shared.top.map { max(0, panelBottom - $0) } ?? 0 }
+    private var emojiHeight: CGFloat { min(380, max(260, keyboardHeight > 0 ? keyboardHeight : 300)) }
+    private var lift: CGFloat {
+        switch mode {
+        case .closed: 0
+        case .keyboard: max(keyboardLift, awaitsKeyboard ? emojiHeight : 0)
+        // 键盘上面那排表情这时收掉了，补上它的高度，切换时卡片不动
+        case .emoji: emojiHeight + Self.quickRowHeight
+        }
+    }
+
+    /// 点输入框、点回复都走这里。系统备好键盘要卡主线程一小会儿，卡片先走会断在半路，
+    /// 所以等键盘起步那一刻（keyboardLift 变了）再一起走；接着实体键盘等不到，稍后自己升起来
+    private func openKeyboard() {
+        if mode == .emoji { compose(.keyboard) }
+        inputFocused = true
+    }
+
+    private func composeWithoutKeyboard() {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            if inputFocused, mode == .closed { compose(.keyboard) }
+        }
+    }
+
+    private func compose(_ next: DYComposerMode) {
+        guard next != mode else { return }
+        if mode == .closed {
+            quickEmojis = DYRecentEmoji.row(from: emojis)
+            if keyboardHeight == 0 { keyboardHeight = DYKeyboardHeightMemory.load() }
+        }
+        awaitsKeyboard = next == .keyboard && keyboardLift == 0 && (keyboardHeight > 0 || mode == .emoji)
+        withAnimation(DYComposerMotion.curve) { mode = next }
+        guard awaitsKeyboard else { return }
+        // 接着实体键盘时不会有软键盘升上来，别一直空着
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(700))
+            guard awaitsKeyboard else { return }
+            keyboardHeight = 0
+            DYKeyboardHeightMemory.save(0)
+            withAnimation(DYComposerMotion.curve) { awaitsKeyboard = false }
+        }
+    }
+
+    /// 点暗处、往下划：收起来，打了一半的字和图都留着
+    private func endComposing() {
+        // 什么都没写就收：回复对象不留，下次点开是普通评论
+        if !hasCommentContent, !imageLoading { replyTo = nil; replyParent = nil }
+        compose(.closed)
+        inputFocused = false
+    }
+
+    private func toggleEmoji() {
+        if mode == .emoji {
+            openKeyboard()
+        } else {
+            compose(.emoji)
+            inputFocused = false
+        }
+    }
+
+    private func insert(_ e: DYEmoji) {
+        draft += e.displayName
+        DYRecentEmoji.use(e.displayName)
+    }
+
+    private func loadEmojis() async {
+        guard emojis.isEmpty else { return }
+        emojis = await bridge.emojiList()
+        if quickEmojis.isEmpty { quickEmojis = DYRecentEmoji.row(from: emojis) }
+    }
+
+    /// 收着是底部一条，点了跟键盘一起升起来长成卡片。始终是同一个输入框，只变大小和位置
+    private var composer: some View {
+        VStack(spacing: 0) {
+            Divider().opacity(composing ? 0 : 1)
+            composerCard
+            quickRow
+            // 键盘或表情面板占的那一块；键盘后面也铺底色，收起时不露缝
+            ZStack(alignment: .top) {
+                if mode == .emoji { emojiPanel.transition(.opacity) }
+            }
+            .frame(maxWidth: .infinity)
+            // 接着实体键盘时没有软键盘，卡片落在屏幕底边，让开手势条
+            .frame(height: composing ? max(lift, bottomSafeArea) : 0, alignment: .top)
+            .clipped()
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .background {
+            let r: CGFloat = composing ? 16 : 0
+            UnevenRoundedRectangle(topLeadingRadius: r, topTrailingRadius: r).fill(Color.ddBackground)
+        }
+        .contentShape(Rectangle())
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in if !composing { barHeight = h } }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("douyin.comments.composer")
+        .onChange(of: inputFocused) { _, on in
+            if on {
+                DYCommentTiming.composeBegan()
+                if mode == .closed, keyboardLift == 0 { composeWithoutKeyboard() } else { compose(.keyboard) }
+            }
+            else if mode == .keyboard { compose(.closed) }
+        }
+        .onChange(of: keyboardLift) { _, h in
+            guard h > 0 else { return }
+            if inputFocused, mode == .closed { compose(.keyboard) }
+            awaitsKeyboard = false
+            if h > 200, h != keyboardHeight { keyboardHeight = h; DYKeyboardHeightMemory.save(h) }
+        }
+        .onChange(of: composing) { _, on in commentDrag?.composing = on }
+        .onAppear { commentDrag?.closeComposer = { endComposing() } }
+        .task { await DYEmojiStore.shared.load(bridge: bridge) }
+        .task(id: composing) { if composing { await loadEmojis() } }
+        .task {
+            guard mySec == nil, let me = try? await bridge.selfProfile() else { return }
+            mySec = me.secUid; myName = me.name; myAvatar = me.avatar
+        }
+        .task { restoreDraft() }
+        .onChange(of: draft) { _, text in DYCommentDraftStore.save(currentDraftKey, text: text) }
+        .onChange(of: replyTo?.id) { _, _ in switchDraftTarget() }
+        // 选着要回复的人 / 输入卡片升着：半折叠下半屏不切成触控板（DYTouchpad）
+        .onChange(of: replyTo != nil || composing, initial: true) { _, busy in DYTouchpadHold.shared.composing = busy }
+        .onDisappear {
+            DYTouchpadHold.shared.composing = false
+            commentDrag?.composing = false
+            commentDrag?.closeComposer = nil
+        }
+        .alert("这条可能已经发出去了", isPresented: Binding(get: { confirmResend != nil }, set: { if !$0 { confirmResend = nil } })) {
+            Button("仍要重发") { if let id = confirmResend { Task { await deliver(id) } }; confirmResend = nil }
+            Button("先不发", role: .cancel) { confirmResend = nil }
+        } message: { Text("抖音没给明确结果。重发前建议先下拉刷新看看评论区有没有这条，否则可能发两条。") }
+        .alert("删除这条评论？", isPresented: Binding(get: { deletingComment != nil }, set: { if !$0 { deletingComment = nil } })) {
+            Button("删除", role: .destructive) {
+                if let c = deletingComment { Task { await deleteComment(c, parent: deletingParent) } }
+                deletingComment = nil
+            }
+            Button("取消", role: .cancel) { deletingComment = nil }
+        } message: { Text("删除后找不回来。") }
+    }
+
+    private var composerCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if showAt { atPanel }
             if let r = replyTo {
                 HStack {
                     Text("回复 @\(r.name)").font(.caption).foregroundStyle(.themeTextSecondary).lineLimit(1)
                     Spacer()
-                    Button { replyTo = nil; replyParent = nil; inputFocused = false } label: { Image(systemName: "xmark.circle.fill").font(.caption) }
+                    Button { replyTo = nil; replyParent = nil } label: { Image(systemName: "xmark.circle.fill").font(.caption) }
                         .buttonStyle(.plain).foregroundStyle(.themeTextSecondary)
+                        .accessibilityLabel("取消回复")
                 }
             }
             if sendErr == Self.waitSignText {
@@ -440,196 +618,174 @@ struct DYCommentPanel: View {
                 .padding(.top, 8)
                 .accessibilityIdentifier("douyin.comment.image.preview")
             }
-            HStack(spacing: 8) {
-                Button {
-                    showEmoji.toggle()
-                    showAt = false
-                    if showEmoji, emojis.isEmpty { Task { emojis = await bridge.emojiList() } }
-                } label: {
-                    Image(systemName: showEmoji ? "keyboard" : "face.smiling")
-                        .font(.body).foregroundStyle(showEmoji ? theme.accent.color(for: scheme) : .themeTextSecondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("douyin.comment.emoji")
-                Button {
-                    showAt.toggle()
-                    showEmoji = false
-                    if showAt { Task { await loadFriends() } }
-                } label: {
-                    Image(systemName: "at").font(.body.weight(.medium))
-                        .foregroundStyle(showAt ? theme.accent.color(for: scheme) : .themeTextSecondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("douyin.comment.at")
-                PhotosPicker(selection: $pickedPhoto, matching: .images) {
-                    Image(systemName: "photo").font(.body)
-                        .foregroundStyle(imageDraft != nil ? theme.accent.color(for: scheme) : .themeTextSecondary)
-                }
-                .buttonStyle(.plain)
-                .disabled(sending)
-                .accessibilityLabel("添加图片")
-                .accessibilityIdentifier("douyin.comment.image")
-                .onChange(of: pickedPhoto) { _, item in
-                    guard let item else { return }
-                    Task { await loadCommentImage(item) }
-                }
-                TextField(replyTo == nil ? "说点什么…" : "回复 \(replyTo!.name)", text: $draft, axis: .vertical)
-                    .lineLimit(1...4)
-                    .focused($inputFocused)
-                    .onChange(of: inputFocused) { _, on in if on { DYCommentTiming.composeBegan() } }
-                    .padding(.horizontal, 12).padding(.vertical, 8)
-                    .frame(minHeight: 44)
-                    .background(Capsule().fill(Color.primary.opacity(0.08)))
-                    .accessibilityIdentifier("douyin.comment.input")
-                if inputFocused {
-                    Button { inputFocused = false } label: {
-                        Image(systemName: "keyboard.chevron.compact.down").font(.body)
+            field
+        }
+        .padding(.horizontal, 12).padding(.top, composing ? 12 : 8)
+        .padding(.bottom, composing ? 0 : max(18, bottomSafeArea + 4))
+        .contentShape(Rectangle())
+        .gesture(DYComposerPullGesture(on: composing) { endComposing() })
+    }
+
+    private static let toolRow: CGFloat = 48
+    private static let quickRowHeight: CGFloat = 44
+
+    /// 输入框和图标：收着时图标在框内右边，升起来后滑到框下面左边，右边出现发送
+    private var field: some View {
+        VStack(spacing: 0) {
+            TextField(replyTo == nil ? "说点什么…" : "回复 \(replyTo!.name)", text: $draft, axis: .vertical)
+                .lineLimit(1...(composing ? 5 : 1))
+                .focused($inputFocused)
+                .tint(theme.accent.color(for: scheme))
+                .accessibilityIdentifier("douyin.comment.input")
+                .padding(.leading, 14)
+                .padding(.trailing, composing ? 14 : 92)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, minHeight: composing ? 64 : 44, alignment: composing ? .topLeading : .leading)
+                .background(RoundedRectangle(cornerRadius: composing ? 16 : 22).fill(Color.primary.opacity(0.08)))
+                .overlay {
+                    if !composing {
+                        Color.clear.contentShape(Rectangle()).onTapGesture { openKeyboard() }.accessibilityHidden(true)
                     }
-                    .buttonStyle(.plain)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { openKeyboard() }
+            Color.clear.frame(height: composing ? Self.toolRow : 0)
+        }
+        .overlay(alignment: composing ? .bottomLeading : .bottomTrailing) {
+            tools.geometryGroup().frame(height: composing ? Self.toolRow : 44).padding(composing ? .leading : .trailing, composing ? 0 : 6)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            sendButton().geometryGroup()
+                .frame(height: composing ? Self.toolRow : 44)
+                .opacity(composing ? 1 : 0)
+                .allowsHitTesting(composing)
+                .accessibilityHidden(!composing)
+        }
+    }
+
+    private var tools: some View {
+        HStack(spacing: composing ? 8 : 0) {
+            PhotosPicker(selection: $pickedPhoto, matching: .images) {
+                Image(systemName: "photo").font(.body)
+                    .foregroundStyle(imageDraft != nil ? theme.accent.color(for: scheme) : .themeTextSecondary)
+                    .frame(width: 42, height: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(sending)
+            .accessibilityLabel("添加图片")
+            .accessibilityIdentifier("douyin.comment.image")
+            .onChange(of: pickedPhoto) { _, item in
+                guard let item else { return }
+                Task {
+                    await loadCommentImage(item)
+                    if imageDraft != nil { openKeyboard() }
+                }
+            }
+            Button(action: toggleEmoji) {
+                Image(systemName: mode == .emoji ? "keyboard" : "face.smiling").font(.body)
                     .foregroundStyle(.themeTextSecondary)
-                    .accessibilityLabel("收起键盘")
-                    .accessibilityIdentifier("douyin.comment.dismissKeyboard")
-                }
-                Button { Task { await send() } } label: {
-                    if sending { ProgressView().controlSize(.small) }
-                    else { Image(systemName: "paperplane.fill").font(.headline) }
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(hasCommentContent ? theme.accent.color(for: scheme) : Color.secondary)
-                .disabled(!hasCommentContent || sending || imageLoading)
-                .accessibilityIdentifier("douyin.comment.send")
+                    .frame(width: 42, height: 44).contentShape(Rectangle())
             }
-            if showEmoji {
-                if emojis.isEmpty {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.mini)
-                        Text("加载表情…").font(.caption).foregroundStyle(.themeTextSecondary)
-                    }
-                    .frame(height: 60)
-                } else {
-                    ScrollView {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 8), spacing: 8) {
-                            ForEach(emojis) { e in
-                                Button { draft += e.displayName } label: {
-                                    CachedAsyncImage(url: e.url.flatMap(URL.init(string:))) { img in
-                                        img.resizable().scaledToFit()
-                                    } placeholder: { Color.clear }
-                                    .frame(width: 30, height: 30)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    }
-                    .frame(height: 150)
-                    .accessibilityIdentifier("douyin.comment.emojis")
-                }
-            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(mode == .emoji ? "键盘" : "表情")
+            .accessibilityIdentifier("douyin.comment.emoji")
         }
-        .padding(.horizontal, 12).padding(.top, 8)
-        .padding(.bottom, max(18, bottomSafeArea + 4))
+    }
+
+    private func sendButton(_ id: String = "douyin.comment.send") -> some View {
+        let ready = hasCommentContent && !imageLoading
+        return Button { Task { await send() } } label: {
+            Text("发送").font(.subheadline.weight(.medium))
+                .foregroundStyle(ready ? AnyShapeStyle(.white) : AnyShapeStyle(.themeTextSecondary))
+                .frame(width: 60, height: 32)
+                .background(Capsule().fill(ready ? theme.accent.color(for: scheme) : Color.primary.opacity(0.06)))
+                .frame(height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!ready || sending)
+        .accessibilityIdentifier(id)
+    }
+
+    private func emojiButton(_ e: DYEmoji, size: CGFloat) -> some View {
+        Button { insert(e) } label: {
+            CachedAsyncImage(url: e.url.flatMap(URL.init(string:))) { img in
+                img.resizable().scaledToFit()
+            } placeholder: { Color.clear }
+            .frame(width: size, height: size)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(e.displayName)
+    }
+
+    /// 键盘上面那排最近表情；表情面板打开时里面已经有，不重复
+    /// 一直在，只变高度：临时插进来的话会先在最终位置冒个虚影，跟不上卡片
+    private var quickRow: some View {
+        let on = mode == .keyboard
+        return HStack(spacing: 0) {
+            ForEach(quickEmojis) { emojiButton($0, size: 28) }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: Self.quickRowHeight)
+        .padding(.horizontal, 8)
+        .overlay(alignment: .top) { Divider() }
+        .geometryGroup()
+        .frame(height: on ? Self.quickRowHeight : 0, alignment: .top)
+        .clipped()
+        .opacity(on ? 1 : 0)
+        .allowsHitTesting(on)
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("douyin.comments.composer")
-        .task { await DYEmojiStore.shared.load(bridge: bridge) }
-        .task {
-            guard mySec == nil, let me = try? await bridge.selfProfile() else { return }
-            mySec = me.secUid; myName = me.name; myAvatar = me.avatar
-        }
-        .task { restoreDraft() }
-        .onChange(of: draft) { _, text in DYCommentDraftStore.save(currentDraftKey, text: text) }
-        .onChange(of: replyTo?.id) { _, _ in switchDraftTarget() }
-        // 选着要回复的人 / 输入框里有字：半折叠下半屏不切成触控板（DYTouchpad）
-        .onChange(of: replyTo != nil, initial: true) { _, busy in DYTouchpadHold.shared.composing = busy }
-        .onDisappear { DYTouchpadHold.shared.composing = false }
-        .alert("这条可能已经发出去了", isPresented: Binding(get: { confirmResend != nil }, set: { if !$0 { confirmResend = nil } })) {
-            Button("仍要重发") { if let id = confirmResend { Task { await deliver(id) } }; confirmResend = nil }
-            Button("先不发", role: .cancel) { confirmResend = nil }
-        } message: { Text("抖音没给明确结果。重发前建议先下拉刷新看看评论区有没有这条，否则可能发两条。") }
-        .alert("删除这条评论？", isPresented: Binding(get: { deletingComment != nil }, set: { if !$0 { deletingComment = nil } })) {
-            Button("删除", role: .destructive) {
-                if let c = deletingComment { Task { await deleteComment(c, parent: deletingParent) } }
-                deletingComment = nil
-            }
-            Button("取消", role: .cancel) { deletingComment = nil }
-        } message: { Text("删除后找不回来。") }
+        .accessibilityHidden(!on)
+        .accessibilityIdentifier("douyin.comment.quickEmojis")
     }
 
-    /// 拉「我关注的人」给 @ 面板用
-    private func loadFriends() async {
-        guard friends.isEmpty, !atLoading else { return }
-        atLoading = true
-        defer { atLoading = false }
-        do {
-            let r = try await bridge.followingUsers()
-            friends = r.items
-            atError = r.items.isEmpty ? "没拿到关注列表（可能未登录）" : nil
-        } catch {
-            atError = "关注列表加载失败：\(error.localizedDescription)"
-        }
-    }
-
-    /// @ 面板：优先「我关注的人」，拿不到时退回本视频评论区里的人
-    @ViewBuilder
-    private var atPanel: some View {
-        let people: [DYFriend] = friends.isEmpty
-            ? atCandidates.map { DYFriend(name: $0.name, avatar: $0.avatar, secUid: $0.id) }
-            : friends
-        // 跟抖音一致：输入框上方一排头像 + 昵称，横滑
-        VStack(alignment: .leading, spacing: 4) {
-            if atLoading {
+    private var emojiPanel: some View {
+        let columns = [GridItem(.adaptive(minimum: 42), spacing: 0)]
+        return ScrollView {
+            if emojis.isEmpty {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.mini)
-                    Text("加载朋友…").font(.caption).foregroundStyle(.themeTextSecondary)
+                    Text("加载表情…").font(.caption).foregroundStyle(.themeTextSecondary)
                 }
-                .padding(.vertical, 8)
-            } else if people.isEmpty {
-                Text(atError ?? "没有可 @ 的人").font(.caption).foregroundStyle(.themeTextSecondary)
-                    .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, minHeight: 120)
             } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 16) {
-                        ForEach(people, id: \.id) { u in
-                            Button {
-                                draft += "@\(u.name) "
-                                showAt = false
-                                inputFocused = true
-                            } label: {
-                                VStack(spacing: 4) {
-                                    CachedAsyncImage(url: u.avatar.flatMap(URL.init(string:))) { img in
-                                        img.resizable().scaledToFill()
-                                    } placeholder: { Color.primary.opacity(0.08) }
-                                    .frame(width: 50, height: 50).clipShape(Circle())
-                                    Text(u.name)
-                                        .font(.dyMeta)
-                                        .foregroundStyle(.themeTextPrimary)
-                                        .lineLimit(1)
-                                        .frame(width: 56)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 2)
-                    .padding(.vertical, 8)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("最近使用").font(.caption).foregroundStyle(.themeTextSecondary).padding(.leading, 8)
+                    HStack(spacing: 0) { ForEach(quickEmojis) { emojiButton($0, size: 30) } }
+                    Text("全部表情").font(.caption).foregroundStyle(.themeTextSecondary).padding(.leading, 8).padding(.top, 8)
+                    LazyVGrid(columns: columns, spacing: 2) { ForEach(emojis) { emojiButton($0, size: 30) } }
                 }
-                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 8).padding(.top, 8)
+                .padding(.bottom, 64 + bottomSafeArea)
             }
         }
-        .padding(.top, 2)
-    }
-
-    /// @ 候选：评论作者 + 楼中楼作者，去重
-    private var atCandidates: [DYComment] {
-        var seen = Set<String>()
-        var out: [DYComment] = []
-        for c in items {
-            if seen.insert(c.name).inserted { out.append(c) }
-            for r in replies[c.id] ?? [] where seen.insert(r.name).inserted { out.append(r) }
+        .overlay(alignment: .top) { Divider() }
+        .overlay(alignment: .bottomTrailing) {
+            HStack(spacing: 8) {
+                Button {
+                    draft = DYComposerText.deletingLast(draft, emojis: Set(emojis.map(\.displayName)))
+                } label: {
+                    Image(systemName: "delete.left").font(.body)
+                        .foregroundStyle(draft.isEmpty ? .themeTextSecondary : .themeTextPrimary)
+                        .frame(width: 60, height: 32)
+                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+                        .frame(height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(draft.isEmpty)
+                .accessibilityLabel("删除")
+                .accessibilityIdentifier("douyin.comment.emoji.delete")
+                sendButton("douyin.comment.emoji.send")
+            }
+            .padding(.leading, 12).padding(.trailing, 12)
+            // 底下的表情不能从键后面透出来
+            .background(UnevenRoundedRectangle(topLeadingRadius: 22, bottomLeadingRadius: 22).fill(Color.ddBackground))
+            .padding(.bottom, max(8, bottomSafeArea - 6))
         }
-        return Array(out.prefix(30))
+        .accessibilityIdentifier("douyin.comment.emojis")
     }
 
-    /// 有字或有图就能发（网页同款：带图时正文可以为空）
     private var currentDraftKey: String {
         DYCommentDraftStore.id(aweme.id, top: replyParent ?? replyTo?.id, to: replyParent == nil ? nil : replyTo?.id)
     }
@@ -695,7 +851,7 @@ struct DYCommentPanel: View {
         DYCommentDraftStore.remove(currentDraftKey)
         draft = ""; replyTo = nil; replyParent = nil; sendErr = nil
         clearCommentImage()
-        inputFocused = false
+        endComposing()
         await deliver(localID)
     }
 
@@ -815,9 +971,8 @@ struct DYCommentPanel: View {
         rowBody(c)
             .contentShape(Rectangle())
             .onTapGesture {
-                if inputFocused, replyTo?.id == c.id { inputFocused = false; return }   // 再点同一条 = 收键盘
                 replyTo = c; replyParent = parent ?? c.parent
-                if replyAutoKeyboard { inputFocused = true }
+                openKeyboard()
             }
             .padding(highlight == c.id ? 6 : 0)
             .background {

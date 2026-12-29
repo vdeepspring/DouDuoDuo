@@ -94,6 +94,7 @@ struct Notice { let id = "notice"; let awemeID: String? = "video"; let cid: Stri
  var hasCommentContent: Bool { !draft.isEmpty || imageDraft != nil }
  init(_ b: DouyinBridge) { bridge = b }
  func clearCommentImage() { imageDraft = nil; imageUploaded = nil }
+ func endComposing() { inputFocused = false }
  func closeReply() { replying = nil; replyDraft = "" }
  func showToast(_ text: String) {}
 '''+send_method+reply_method+r'''

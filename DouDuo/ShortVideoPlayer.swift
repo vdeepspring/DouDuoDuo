@@ -404,6 +404,9 @@ struct DYHoldBoostArea: ViewModifier {
 
 struct PlayerPage: View {
     @Environment(\.dyRestrictsPlaybackToPane) private var restrictsPlaybackToPane
+    @Environment(\.dyVideoInTopHalf) private var topHalf
+    /// 半折叠上下分：键盘贴着折痕升起，画面不能铺进键盘那块
+    private var playbackSafeAreaRegions: SafeAreaRegions { topHalf ? .container : .all }
     /// 半折叠下半屏是触控板：弹幕改到触控板上飘，画面上不画（DYTouchpad.swift）
     @Environment(\.dyTouchpadEngaged) private var touchpadEngaged
 
@@ -613,7 +616,8 @@ struct PlayerPage: View {
 
     /// 画面没被放大、不是看完整画面时才画环境光。看评论时藏起来（lightsOff）
     /// 正在看评论：环境光和封面底都关掉，画面四周纯黑。半折叠停在触控板时不算
-    private var lightsOff: Bool { commentsOpen && !touchpadEngaged }
+    /// 决定关掉评论、面板还在滑走时光就亮起来
+    private var lightsOff: Bool { commentsOpen && !touchpadEngaged && !(commentDrag?.leaving ?? false) }
     /// 关评论后封面底比环境光晚一点回来：先亮的话会闪一下封面的颜色，再变成环境光
     @State private var coverDimmed = false
     private var showsAmbient: Bool { videoAspect > 0 && videoScale == 1 && !fullPicture }
@@ -683,7 +687,7 @@ struct PlayerPage: View {
             // 不等当前条：相邻条挂上就画好（预热池已提前算好），划过来即有填充
             DYCoverBackdrop(url: posterURL)
                 // 侧栏评论时也铺满上下安全区（左右由外层裁剪），底部不留白边 / 黑边
-                .ignoresSafeArea(edges: restrictsPlaybackToPane ? .vertical : .all)
+                .ignoresSafeArea(playbackSafeAreaRegions, edges: restrictsPlaybackToPane ? .vertical : .all)
                 // 看完整画面、看评论时四周纯黑，只看画面本身
                 .opacity(fullPicture || lightsOff || coverDimmed ? 0 : 1)
                 // 开评论当场变黑，不跟着面板的动画慢慢退
@@ -741,18 +745,23 @@ struct PlayerPage: View {
             }
             if showsAmbient {
                 DYCommentLift(progress: restrictsPlaybackToPane ? 1 : 0) { pane in
-                DYCommentLift(progress: showsVideoAboveComments ? 1 : 0) { progress in
-                    // 画面在动的时候（移到评论上方、侧栏开关）环境光对不上位置：垫到画面下面淡出，到位后再按新位置盖上来
-                    // 侧栏跟目标值比：刚开始那一帧进度还是旧值，但环境光已经按新位置排好了
-                    let settled = (progress == 0 || progress == 1) && pane == (restrictsPlaybackToPane ? 1 : 0)
-                    let lifted = progress == 1 || progress > 0 && !showsVideoAboveComments
+                DYCommentLift(progress: showsVideoAboveComments ? 1 : 0) { raised in
+                DYDragLift(drag: commentDrag, value: \.pull) { pull in
+                DYDragLift(drag: commentDrag, value: \.side) { side in
+                    // 作者页侧栏开合时环境光对不上位置：垫到画面下面淡出，到位后再盖上来。
+                    // 跟目标值比：刚开始那一帧进度还是旧值，但环境光已经按新位置排好了。
+                    // 收评论时不用躲：光跟画面走同一个进度
+                    let visible = pane == (restrictsPlaybackToPane ? 1 : 0) && !lightsOff
                     DYAmbientStage(engine: ambient, item: vlc == nil ? player?.currentItem : nil, cover: posterURL,
-                                   videoAspect: videoAspect, fills: fillWidth, running: isActive && isPlaying && settled && !lightsOff,
-                                   commentFrame: lifted ? commentVideoFrame ?? lastCommentFrame : nil)
+                                   videoAspect: videoAspect, fills: fillWidth, running: isActive && isPlaying && visible,
+                                   lift: raised * (1 - pull), side: side,
+                                   target: commentVideoFrame ?? lastCommentFrame, paneWidth: commentDrag?.paneWidth ?? 0)
                         // 看评论时只藏起来、不拆：拆了重装，暂停中的视频等不到新的一帧，关评论后光回不来
-                        .opacity(settled && !lightsOff ? 1 : 0)
-                        .animation(commentReduceMotion ? nil : .easeOut(duration: 0.1), value: settled && !lightsOff)
-                        .zIndex(settled ? 0 : -1)
+                        .opacity(visible ? 1 : 0)
+                        .animation(commentReduceMotion ? nil : .easeOut(duration: 0.1), value: visible)
+                        .zIndex(visible ? 0 : -1)
+                }
+                }
                 }
                 .animation(commentReduceMotion ? nil : DYCommentMotion.animation, value: showsVideoAboveComments)
                 }
@@ -1110,7 +1119,7 @@ struct PlayerPage: View {
         ZStack {
             if let vlc {
                 // 画面铺到屏幕边缘（状态栏/底部安全区也盖住）：跟抖音原生一样，不留上下黑边
-                VLCPlayerSurface(controller: vlc, fillWidth: fills, letterbox: .clear).ignoresSafeArea(edges: playbackSafeAreaEdges)
+                VLCPlayerSurface(controller: vlc, fillWidth: fills, letterbox: .clear).ignoresSafeArea(playbackSafeAreaRegions, edges: playbackSafeAreaEdges)
             } else if let player {
                 // 画面层真正有帧可显示（isReadyForDisplay）就撤掉封面：预加载 / 本地缓存的视频滑过来就是真画面，
                 // 不再「先闪一下封面再播」
@@ -1129,12 +1138,12 @@ struct PlayerPage: View {
                                  onPictureInPictureUnavailable: {
                                      if !DDPlayback.bgPlay { pauseInlineForBackground() }
                                  })
-                        .ignoresSafeArea(edges: playbackSafeAreaEdges)
+                        .ignoresSafeArea(playbackSafeAreaRegions, edges: playbackSafeAreaEdges)
                     // 头部缓存接在线流：新播放器先叠在上面亮相（已缓冲、时间点对齐），再撤掉旧的，
                     // 避免换 AVPlayerLayer 的 player 时断帧
                     if let np = nextPlayer {
                         VideoSurface(player: np, fillWidth: fills, prefersFill: fillWidth)
-                            .ignoresSafeArea(edges: playbackSafeAreaEdges)
+                            .ignoresSafeArea(playbackSafeAreaRegions, edges: playbackSafeAreaEdges)
                             .opacity(nextOpacity)
                             .allowsHitTesting(false)
                     }
@@ -1144,7 +1153,7 @@ struct PlayerPage: View {
             }
             if vlc == nil, let hd = hdPlayer {
                 // 0.001 而不是 0：完全透明的层可能不出画面，换上来时会黑一下
-                VideoSurface(player: hd, fillWidth: fills, prefersFill: fillWidth).ignoresSafeArea(edges: playbackSafeAreaEdges)
+                VideoSurface(player: hd, fillWidth: fills, prefersFill: fillWidth).ignoresSafeArea(playbackSafeAreaRegions, edges: playbackSafeAreaEdges)
                     .opacity(hdVisible ? 1 : 0.001).allowsHitTesting(false)
             }
             // 不再铺首帧图/封面临时顶替：出帧前就是纯黑，出帧即真画面

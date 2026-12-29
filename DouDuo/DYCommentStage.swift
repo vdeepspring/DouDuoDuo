@@ -12,6 +12,8 @@ import SwiftUI
 /// 维护规矩：评论「怎么摆」只改这里。各界面只负责菜单（评论盖住视频时自己把菜单收起）。
 struct DYCommentStage<Feed: View, Author: View>: View {
     let geo: GeometryProxy
+    /// 由首页持有：按钮列画在这一层外面，也要跟着面板露出来
+    let drag: DYCommentDrag
     let bridge: DouyinBridge
     /// 当前评论对象（推荐 / 关注 / 简介）
     let aweme: DYAweme?
@@ -42,7 +44,6 @@ struct DYCommentStage<Feed: View, Author: View>: View {
 
     /// 半折叠下半屏：评论 4 秒没人碰 → 触控板
     @State private var padShown = false
-    @State private var drag = DYCommentDrag()
     @State private var padTimer: Task<Void, Never>?
     @State private var keyboardUp = false
     /// 最后一次碰评论区的时刻（不存「按着」开关，见 DYTouchSniffer）
@@ -77,23 +78,25 @@ struct DYCommentStage<Feed: View, Author: View>: View {
             DYPaneBackdrop(on: layout.sideBySide && !layout.resident, url: aweme?.cover.flatMap(URL.init(string:)))
             feed()
                 .environment(\.dyTouchpadEngaged, padActive)
+                .environment(\.dyVideoInTopHalf, layout.resident && !layout.sideBySide)
                 .frame(width: commentPane ? w : layout.videoSize.width, height: layout.videoSize.height, alignment: .topLeading)
                 .environment(\.dyRestrictsPlaybackToPane, layout.showsPane && layout.sideBySide && !commentPane)
                 .environment(\.dyPaneWidths, DYPaneWidths(rest: w, video: layout.videoSize.width))
                 // 侧栏评论时视频区要裁边：播放器的黑边填充底会铺满整屏宽，盖住右侧评论栏
                 .modifier(DDClipIf(on: layout.showsPane && layout.sideBySide && !commentPane))
                 .modifier(DYPaneFeedShift(drag: drag))
+            if layout.showsPane, !showsAuthorPane { DYComposerShade(drag: drag) }
             if layout.showsPane {
                 Group {
                     if showsAuthorPane {
                         author()
                             .padding(.trailing, layout.trailingInset)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .clipped()
                     } else if let cur = aweme {
                         DYPaneContentGate(waits: !layout.resident && !commentPane) {
                             DYCommentPanel(bridge: bridge, aweme: cur,
-                                           onClose: layout.resident && !showsCaption ? nil : {
-                                               if let panePan { panePan.close() } else { showComments = false }
-                                           },
+                                           onClose: layout.resident && !showsCaption ? nil : { showComments = false },
                                            fillsPane: true,
                                            trailingInset: horizontalCommentStatus ? geo.safeAreaInsets.trailing : layout.trailingInset,
                                            horizontalStatus: horizontalCommentStatus)
@@ -109,7 +112,6 @@ struct DYCommentStage<Feed: View, Author: View>: View {
                 }
                 .padding(.top, !DYDuoMetrics.isDuoHardware && layout.sideBySide ? DYDuoMetrics.windowSafeTop : 0)
                 .frame(width: layout.paneSize.width, height: layout.paneSize.height)
-                .clipped()
                 // 触控板压在评论上面、倒影下面：桌面倒影照样投在黑底上（不重复挂第二层投光）
                 .overlay {
                     if padActive {
@@ -225,14 +227,14 @@ extension DYCommentStage {
 }
 
 extension DYCommentStage where Author == EmptyView {
-    init(geo: GeometryProxy, bridge: DouyinBridge, aweme: DYAweme?, showComments: Binding<Bool>,
+    init(geo: GeometryProxy, drag: DYCommentDrag, bridge: DouyinBridge, aweme: DYAweme?, showComments: Binding<Bool>,
          showSearch: Bool, isLive: Bool, stacksLandscapeComments: Bool,
          hidesCommentStatus: Bool, horizontalCommentStatus: Bool,
          onPage: ((Int) -> Void)? = nil,
          onLiveTap: (() -> Void)? = nil,
          @ViewBuilder feed: @escaping () -> Feed,
          onLayout: @escaping (_ resident: Bool, _ bookFold: Bool) -> Void = { _, _ in }) {
-        self.init(geo: geo, bridge: bridge, aweme: aweme, showComments: showComments, showSearch: showSearch,
+        self.init(geo: geo, drag: drag, bridge: bridge, aweme: aweme, showComments: showComments, showSearch: showSearch,
                   isLive: isLive, stacksLandscapeComments: stacksLandscapeComments,
                   hidesCommentStatus: hidesCommentStatus, horizontalCommentStatus: horizontalCommentStatus,
                   onPage: onPage, onLiveTap: onLiveTap, feed: feed, author: { EmptyView() }, onLayout: onLayout)
@@ -244,6 +246,7 @@ extension EnvironmentValues {
     @Entry var dyCommentsOpen = false
     /// 侧栏评论打开时限制画面和环境光的安全区扩展，保持播放器视图身份。
     @Entry var dyRestrictsPlaybackToPane = false
+    @Entry var dyVideoInTopHalf = false
     /// 视频区的宽度：没有侧栏时、眼下要到的。画面按这两个数从头到尾只缩放一次
     @Entry var dyPaneWidths: DYPaneWidths? = nil
 }

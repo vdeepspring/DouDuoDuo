@@ -41,6 +41,8 @@ struct DYFeedPager<Page: View>: View {
     @State private var scrollMoving = false
     @State private var hideTask: Task<Void, Never>?
     static var shiftDelay: TimeInterval { 0.3 }
+    /// 半折叠上下分、视频在上半块：键盘正好贴着折痕升起，铺到边时不能把键盘那块也算进来，否则视频会撑满整屏
+    @Environment(\.dyVideoInTopHalf) private var topHalf
 
     var body: some View {
         GeometryReader { geo in
@@ -86,10 +88,10 @@ struct DYFeedPager<Page: View>: View {
             .scrollTargetBehavior(.paging)
             .scrollIndicators(.hidden)
             .scrollBounceBehavior(.always)
-            .ignoresSafeArea()
+            .ignoresSafeArea(topHalf ? .container : .all)
         }
         .background(Color.black.ignoresSafeArea())
-        .ignoresSafeArea()
+        .ignoresSafeArea(topHalf ? .container : .all)
         .simultaneousGesture(DragGesture(minimumDistance: 8)
             .onChanged { value in
                 guard abs(value.translation.height) > abs(value.translation.width) else { return }

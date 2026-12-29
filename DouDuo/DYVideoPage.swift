@@ -127,6 +127,7 @@ struct DYUpstreamVideoPage: View {
     // Full-bleed ancestors may report zero safe-area insets. Read the app's
     // foreground key window as a fallback, never a guessed device/rail width.
     @Environment(\.dyCommentsOpen) private var commentsOpen
+    @Environment(\.dyCommentDrag) private var commentDrag
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var scheme
     let item: DYAweme
@@ -289,9 +290,7 @@ struct DYUpstreamVideoPage: View {
                     .allowsHitTesting(false)
             }
 
-            if commentsOpen {
-                // 评论打开：视频上的按钮 / 信息全部收起，评论在最顶层
-            } else {
+            do {
                 // 整组按钮跟着系统侧栏边缘走
                 DYAdaptiveActionRail { edge in
                     HStack(alignment: .bottom, spacing: 12) {
@@ -308,10 +307,17 @@ struct DYUpstreamVideoPage: View {
                 // 长按加速时淡出按钮和信息，画面干净；不禁用点击区，手指按在按钮上也能继续加速。
                 .opacity(boost.boosting ? 0 : 1)
                 .animation(.easeOut(duration: 0.15), value: boost.boosting)
+                // 评论打开：视频上的按钮 / 信息全部藏起，评论在最顶层
+                .modifier(DYCommentReveal(hidden: commentsOpen, drag: commentDrag))
+                .modifier(DYPaneStay())
             }
         }
         .overlay {
-            if conceptStandalone, !commentsOpen { conceptStandaloneRail(fg) }
+            if conceptStandalone {
+                conceptStandaloneRail(fg)
+                    .modifier(DYCommentReveal(hidden: commentsOpen, drag: commentDrag))
+                    .modifier(DYPaneStay())
+            }
         }
         .overlay(alignment: .bottom) {
             if dm.showInput, rootRailTab == nil || onBack != nil {
@@ -389,7 +395,7 @@ struct DYUpstreamVideoPage: View {
     }
 
     @State private var captionExpanded = false
-    private var showsInfoScrim: Bool { !chromeHidden && !commentsOpen && !boost.boosting }
+    private var showsInfoScrim: Bool { !chromeHidden && !boost.boosting }
 
     /// 左下信息区三层：作者和关注、文案、日期。小黄车单独在最上面一排
     private func info(_ fg: Color) -> some View {

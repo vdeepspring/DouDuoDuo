@@ -80,6 +80,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
     @State var showComments = false
     /// 评论面板收起时下滑动画还没走完：这段时间右侧按钮列先不回来
     @State private var commentRailSettle = false
+    @State private var commentDrag = DYCommentDrag()
     @State private var commentRailSettleToken = UUID()
     @State private var web: DYWebTarget?
     /// App 内登录页（关注页「登录」等入口）
@@ -183,34 +184,36 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
         // 单列侧栏：频道和搜索在画面顶上，按画面宽度居中（外屏竖拿画面靠左，要扣掉侧栏那一条）
         .overlay {
             ZStack {
-            if !(tab == .live && (live.clean || live.entered)), !commentChromeHidden, !authorPaneOpen,
+            if !(tab == .live && (live.clean || live.entered)), !chromeRemoved, !authorPaneOpen,
                !DYImmersiveState.shared.on || DYPlaybackVisibility.shared.paused && !DYImmersiveState.shared.fullPicture {
                 DYSideColumnTabs(tab: tab, onTab: { tapChannel($0, switchTab: selectTab) }, onSearch: { openSearch() })
                     // 内屏竖拿跟时间中线对齐；外屏跟摄像头平齐；内屏横拿离顶边 16；分屏窄窗排在时间下面，贴近一点
                     .padding(.top, DYSideColumn.tabsBesideClock(width: feedHost.width) ? 30
                              : hingeClosed ? DYSideColumnTabs.cameraTop : !DYSideColumn.shared.barAtBottom ? 16 : 8)
+                    .padding(.top, DYSideColumn.tabsBesideClock(width: feedHost.width) ? 0 : DYSideColumn.shared.heldTopInset ?? 0)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .padding(capsuleOnLeft ? .leading : .trailing,
                              hingeClosed && feedHost.height > feedHost.width ? DYSideColumn.width : 0)
-                    .ignoresSafeArea(.container, edges: DYSideColumn.tabsBesideClock(width: feedHost.width) ? [.horizontal, .top] : .horizontal)
+                    .ignoresSafeArea(.container, edges: DYSideColumn.tabsBesideClock(width: feedHost.width) || DYSideColumn.shared.heldTopInset != nil ? [.horizontal, .top] : .horizontal)
             }
             }
-            .opacity(sidePanelHidesChrome ? 0 : 1)
-            .animation(nil, value: sidePanelHidesChrome)
+            .modifier(DYCommentReveal(hidden: commentChromeHidden, drag: commentDrag, clips: true))
         }
         .overlayPreferenceValue(DYFeedRailPreference.self) { entries in
             ZStack {
-                if !commentChromeHidden, !authorPaneOpen {
+                if !chromeRemoved, !authorPaneOpen {
                     conceptTopRail(entries.filter { $0.tab == tab })
                 }
             }
-            .opacity(sidePanelHidesChrome ? 0 : 1)
-            .animation(nil, value: sidePanelHidesChrome)
+            .modifier(DYCommentReveal(hidden: commentChromeHidden, drag: commentDrag, clips: true))
         }
         .overlay {
-            if !(tab == .live && (live.clean || live.entered)), !commentChromeHidden, !authorPaneOpen {
-                conceptNavDock
+            ZStack {
+                if !(tab == .live && (live.clean || live.entered)), !chromeRemoved, !authorPaneOpen {
+                    conceptNavDock
+                }
             }
+            .modifier(DYCommentReveal(hidden: commentChromeHidden, drag: commentDrag, clips: true))
         }
         // 放在全部菜单栏 overlay 之后，确保发送键视觉和触摸层级都在最前。
         .overlayPreferenceValue(DYFeedComposerPreference.self) { entries in
@@ -297,7 +300,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
     /// 会误判成「外屏横放」，把整个标签栏藏掉
     private var hidesSystemBar: Bool {
         guard !showMessages else { return false }
-        return commentChromeHidden || authorPaneOpen || (tab == .live && (live.clean || live.entered))
+        return commentChromeHidden || DYSideColumn.shared.commentBars || authorPaneOpen || (tab == .live && (live.clean || live.entered))
             || (DYImmersiveState.shared.on && tab != .live) || hidesConceptNavForLandscape
     }
 
@@ -462,6 +465,8 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
                     }
                 }
         }
+        // 写评论时面板不被键盘顶矮，输入卡片自己跟着键盘走
+        .ignoresSafeArea(commentsOpen ? .keyboard : [], edges: .bottom)
     }
 
     /// 一套布局通吃所有状态，且**不换容器**（换容器会重建播放器 → 黑屏 / 重播）：
@@ -474,7 +479,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
             && !showSearch && !authorCovers && tab != .live && commentItem != nil
     }
     private var hidesCommentStatus: Bool {
-        (hingeClosed || stacksLandscapeComments) && showComments && !showSearch
+        (hingeClosed || stacksLandscapeComments) && !residentComments && showComments && !showSearch
             && !authorCovers && tab != .live && commentItem != nil
     }
     /// 评论打开 → 顶栏、右侧栏、模块圆钮、视频上的按钮全部收起，评论在最顶层
@@ -487,9 +492,8 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
     private var commentChromeHidden: Bool { commentsOpen || commentRailSettle }
     /// 评论面板滑下去要这么久，按钮列等它走完再回来
     private static let commentRailSettleDelay: Duration = .seconds(DYCommentMotion.seconds)
-    /// 开评论时频道栏和按钮列当场收起。只靠上面的 if 拆掉，启动后第一次打开时
-    /// 玻璃会慢慢散，半透明地压在评论上，所以外面这层容器直接不可见
-    private var sidePanelHidesChrome: Bool { commentsOpen }
+    /// 半折叠评论常驻，按钮用不上，真拆。平时开评论只藏：关的时候要立刻垫在面板后面
+    private var chromeRemoved: Bool { commentChromeHidden && residentComments }
 
     private func settleCommentRail() {
         commentRailSettle = true
@@ -504,7 +508,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
 
     private func flatArrangement(_ geo: GeometryProxy) -> some View {
         // 评论排布四种界面同一份：DYCommentStage（搬自经典）
-        DYCommentStage(geo: geo, bridge: bridge, aweme: commentItem, showComments: $showComments,
+        DYCommentStage(geo: geo, drag: commentDrag, bridge: bridge, aweme: commentItem, showComments: $showComments,
                        showSearch: showSearch, isLive: tab == .live,
                        stacksLandscapeComments: stacksLandscapeComments,
                        hidesCommentStatus: hidesCommentStatus, horizontalCommentStatus: horizontalCommentStatus,
@@ -606,7 +610,9 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
                 Color.clear
                     .onAppear { insets = geo.safeAreaInsets
                     }
-                    .onChange(of: geo.safeAreaInsets) { _, v in insets = v }
+                    // 看评论时状态栏换了排法，文案和按钮照关掉评论后的位置摆
+                    .onChange(of: geo.safeAreaInsets) { _, v in if !DYSideColumn.shared.held { insets = v } }
+                    .onChange(of: DYSideColumn.shared.held) { _, held in if !held, insets != geo.safeAreaInsets { insets = geo.safeAreaInsets } }
             }
         }
         .onChange(of: tab) { _, t in

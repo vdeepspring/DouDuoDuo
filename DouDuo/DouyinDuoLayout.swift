@@ -458,6 +458,8 @@ struct DYInlineCommentPlacement {
     let videoFrame: CGRect?
     let panelHeight: CGFloat
     let panelTop: CGFloat
+    /// 面板上沿在屏幕上的位置
+    let panelEdge: CGFloat
     let panelWidth: CGFloat
 
     static func applies(to aweme: DYAweme?, enabled: Bool) -> Bool {
@@ -491,6 +493,7 @@ struct DYInlineCommentPlacement {
             split = bounds.minY + (bottom - bounds.minY) * 0.38
         }
         panelTop = split - bounds.minY
+        panelEdge = split
         panelHeight = max(0, bottom - split)
         panelWidth = bounds.width
     }
@@ -530,6 +533,7 @@ struct DYInlineCommentOverlay: ViewModifier {
     var sheetVideoFrame: CGRect? = nil
     let onClose: () -> Void
 
+    @Environment(\.dyCommentDrag) private var drag
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
@@ -541,10 +545,10 @@ struct DYInlineCommentOverlay: ViewModifier {
             .overlay(alignment: .topLeading) {
                 ZStack(alignment: .topLeading) {
                     if let placement, let aweme {
-                        Color.clear
-                            .contentShape(Rectangle())
-                            .onTapGesture(perform: onClose)
-                            .accessibilityHidden(true)
+                        DYComposerShade(drag: drag) {
+                            guard let drag else { onClose(); return }
+                            drag.settle(.vertical, close: true, travel: placement.panelHeight, commit: onClose)
+                        }
                         DYEdgePanelSurface(width: placement.panelWidth, height: placement.panelHeight,
                                            opaque: true, onClose: onClose) {
                             DYCommentPanel(bridge: bridge, aweme: aweme, onClose: onClose, focus: focus)
@@ -556,6 +560,9 @@ struct DYInlineCommentOverlay: ViewModifier {
                     }
                 }
                 .animation(reduceMotion ? nil : DYCommentMotion.animation, value: placement != nil)
+            }
+            .onChange(of: placement.map { CGPoint(x: $0.panelHeight, y: $0.panelEdge) }, initial: true) { _, p in
+                if let p { drag?.panelPlaced(top: p.y, travel: p.x) }
             }
     }
 }
@@ -589,19 +596,36 @@ struct DYCommentBarPolicy: ViewModifier {
             .dyCommentStatusVisibility(hidden: hidden)
             .task(id: hidesStatus) {
                 guard hidden != hidesStatus else { return }
-                if hidesStatus || !hasTabBar {
+                if !hidesStatus { await restoreLater() }
+                if hidesStatus || !hasTabBar && !DYCommentDrag.recentlyCommitted {
                     // 面板首帧要现搭评论列表，动画会晚起步；先让出这一帧，主线程空下来才开始计时
                     try? await Task.sleep(for: .milliseconds(20))
                     try? await Task.sleep(for: .seconds(DYCommentMotion.seconds + 0.1))
                 }
-                if !Task.isCancelled { hidden = hidesStatus }
+                if !Task.isCancelled { hidden = hidesStatus; released() }
             }
             .task(id: usesHorizontalStatus) {
                 guard horizontal != usesHorizontalStatus else { return }
                 // 侧栏评论：也等视频滑到位再换。只等 60 毫秒时正好压在滑动开头，视频会愣 0.15 秒才动
                 if usesHorizontalStatus, hasTabBar { try? await Task.sleep(for: .seconds(DYCommentMotion.seconds + 0.12)) }
-                if !Task.isCancelled { horizontal = usesHorizontalStatus }
+                if !usesHorizontalStatus { await restoreLater() }
+                if !Task.isCancelled { horizontal = usesHorizontalStatus; released() }
             }
+            .onChange(of: hidesStatus || usesHorizontalStatus, initial: true) { _, on in
+                DYSideColumn.shared.holdForComments(on)
+                if on, hasTabBar { DYSideColumn.shared.commentBars = true }
+            }
+    }
+
+    /// 时间、信号最后回来：换状态栏排法时系统会让画面停一下，等光和按钮都在屏幕上了再换
+    private func restoreLater() async {
+        if DYCommentDrag.recentlyCommitted { try? await Task.sleep(for: .milliseconds(80)) }
+    }
+
+    /// 竖排恢复了，标签栏才能回来
+    private func released() {
+        guard hasTabBar, !hidden, !horizontal, !hidesStatus, !usesHorizontalStatus else { return }
+        DYSideColumn.shared.commentBars = false
     }
 }
 
@@ -631,6 +655,7 @@ struct DYBottomPanelContentHeightKey: PreferenceKey {
 
 private struct DYEdgeBottomPanel<Panel: View>: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dyCommentDrag) private var commentDrag
     @State private var contentHeight: CGFloat?
     @State private var keyboardUp = false
     let kind: DYBottomSheetKind
@@ -647,10 +672,7 @@ private struct DYEdgeBottomPanel<Panel: View>: View {
             let panelWidth = halfWidth ? geo.size.width / 2 : geo.size.width
             // 宽屏下半屏宽面板水平居中，随横竖屏切换重新计算。
             ZStack(alignment: .bottom) {
-                Color.clear.ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .onTapGesture { dismiss() }
-                    .accessibilityHidden(true)
+                DYComposerShade(drag: kind == .comments ? commentDrag : nil) { dismiss() }
                 DYEdgePanelSurface(width: panelWidth, height: panelHeight, opaque: kind == .comments, onClose: { dismiss() }) {
                     panel()
                         .onPreferenceChange(DYBottomPanelContentHeightKey.self) { height in
@@ -660,10 +682,19 @@ private struct DYEdgeBottomPanel<Panel: View>: View {
             }
         }
         // 键盘弹着才给它让位；没弹时系统偶尔残留一截键盘安全区，面板会悬空、底下露出视频
-        .ignoresSafeArea(keyboardUp ? .container : .all)
+        // 评论面板不动，只有输入卡片自己跟着键盘走
+        .ignoresSafeArea(keyboardUp && kind != .comments ? .container : .all)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
         .dyDisableVerticalToolbar()
+    }
+}
+
+private struct DYPanelEdgeClip<S: Shape>: ViewModifier {
+    let shape: S
+    let on: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if on { content.clipShape(shape) } else { content }
     }
 }
 
@@ -693,7 +724,8 @@ private struct DYEdgePanelSurface<Panel: View>: View {
         }
         .frame(width: width, height: height, alignment: .top)
         .dyPanelSurface(in: shape, opaque: opaque)
-        .clipShape(shape)
+        // 评论自己裁边：写评论时输入卡片会伸出面板上沿
+        .modifier(DYPanelEdgeClip(shape: shape, on: !opaque))
         .modifier(DYDragShift(drag: drag, axis: .vertical, travel: height))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("douyin.sheet.edgeSurface")
@@ -788,6 +820,9 @@ struct DYCommentPlayerLayout<Video: View>: View {
     @State private var openedCommentsManually = false
     @State private var bookFoldComments = false
     @State private var drag = DYCommentDrag()
+    /// 看评论时状态栏换了排法，文案和按钮照关掉评论后的位置摆
+    @State private var heldInsets: EdgeInsets?
+    @State private var residentComments = false
     /// 沉浸：「更多」里的沉浸播放和退出键是同一个开关
     private var cleanScreen: Bool { DYImmersiveState.shared.listOn }
     var focus: DYCommentFocus? = nil
@@ -817,11 +852,11 @@ struct DYCommentPlayerLayout<Video: View>: View {
     }
 
     private var hidesCommentStatus: Bool {
-        (hingeClosed || stacksLandscapeComments) && showsComments
+        (hingeClosed || stacksLandscapeComments) && !residentComments && showsComments
     }
 
     private var presentsLandscapeComments: Bool {
-        showsComments && (focus == nil || openedCommentsManually || captionItem != nil)
+        showsComments && !residentComments && (focus == nil || openedCommentsManually || captionItem != nil)
             && DYInlineCommentPlacement.applies(to: commentItem, enabled: stacksLandscapeComments)
     }
 
@@ -842,11 +877,12 @@ struct DYCommentPlayerLayout<Video: View>: View {
             ZStack(alignment: .topLeading) {
                 // 关评论时视频区往外展开，露出来的那一截不闪底色（同推荐页 DYCommentStage）
                 DYPaneBackdrop(on: layout.sideBySide && !layout.resident, url: commentItem?.cover.flatMap(URL.init(string:)))
-                video(geo.safeAreaInsets)
+                video(heldInsets ?? geo.safeAreaInsets)
                     .environment(\.dyStandaloneBack, onBack)
                     .environment(\.dyStandaloneBackIdentifier, backIdentifier)
                     .environment(\.duoInlineVideoNavigation, layout.showsPane || showsComments)
                     .environment(\.duoCleanScreen, cleanScreen)
+                    .environment(\.dyVideoInTopHalf, layout.resident && !layout.sideBySide)
                     .environment(\.dyCommentsOpen, showsComments || layout.showsPane)
                     .frame(width: commentPane ? geo.size.width : layout.videoSize.width, height: layout.videoSize.height)
                     .environment(\.dyRestrictsPlaybackToPane, layout.showsPane && layout.sideBySide && !commentPane)
@@ -854,12 +890,11 @@ struct DYCommentPlayerLayout<Video: View>: View {
                     // 侧栏评论时裁边：播放器环境光底铺满整屏，会盖住右侧评论栏（同推荐页 DYCommentStage）
                     .modifier(DDClipIf(on: layout.showsPane && layout.sideBySide && !commentPane))
                     .modifier(DYPaneFeedShift(drag: drag))
+                if layout.showsPane { DYComposerShade(drag: drag) }
                 if layout.showsPane, let aweme = commentItem {
                     DYPaneContentGate(waits: !layout.resident && !commentPane) {
                         DYCommentPanel(bridge: bridge, aweme: aweme,
-                                       onClose: layout.resident && captionItem == nil ? nil : {
-                                           if let panePan { panePan.close() } else { showComments = false }
-                                       },
+                                       onClose: layout.resident && captionItem == nil ? nil : { showComments = false },
                                        focus: focus, fillsPane: true,
                                        trailingInset: horizontalCommentStatus ? geo.safeAreaInsets.trailing : layout.trailingInset,
                                        horizontalStatus: horizontalCommentStatus,
@@ -867,7 +902,6 @@ struct DYCommentPlayerLayout<Video: View>: View {
                             .id(aweme.id)
                     }
                         .frame(width: layout.paneSize.width, height: layout.paneSize.height)
-                        .clipped()
                         .overlay(alignment: .leading) {
                             if layout.sideBySide { Color(uiColor: .separator).frame(width: 0.5) }
                         }
@@ -884,9 +918,11 @@ struct DYCommentPlayerLayout<Video: View>: View {
             .onChange(of: layout.resident && layout.sideBySide, initial: true) { _, bookFold in
                 bookFoldComments = bookFold
             }
+            .onChange(of: layout.resident, initial: true) { _, on in residentComments = on }
             .onChange(of: commentPane, initial: true) { was, open in
                 drag.paneChanged(open: open, width: commentWidth, animated: was != open)
             }
+            .onChange(of: DYSideColumn.shared.held) { _, held in heldInsets = held ? geo.safeAreaInsets : nil }
             .onChange(of: commentWidth) { _, width in
                 if commentPane { drag.paneChanged(open: true, width: width, animated: false) }
             }
@@ -908,6 +944,8 @@ struct DYCommentPlayerLayout<Video: View>: View {
             }
             .environment(\.dyCommentDrag, drag)
         }
+        // 写评论时面板不被键盘顶矮，输入卡片自己跟着键盘走
+        .ignoresSafeArea(showsComments || residentComments ? .keyboard : [], edges: .bottom)
         .ignoresSafeArea(.container, edges: presentsLandscapeComments ? [.top, .horizontal]
                          : hidesCommentStatus ? .horizontal : [])
         .modifier(DYCommentBarPolicy(hidesStatus: hidesCommentStatus,
@@ -959,8 +997,10 @@ struct DYHingeStateRoot: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.dyHingeClosed, closed)
+            // 展开途中既不算合着也不算全开，也要照叠放摆。这时改用全屏弹层的话，系统转屏会被打断，
+            // 画面停在错的方向上，评论也跟着关了。半折叠常驻评论由 foldIsActive 先接走，不受影响
             .environment(\.dyStacksLandscapeComments,
-                         DYDuoMetrics.isDuoHardware && (closed || (fullyOpen && compactWindow)))
+                         DYDuoMetrics.isDuoHardware && (closed || compactWindow))
             .environment(\.dyDuoLandscapeWindow,
                          DYDuoMetrics.isDuoHardware && fullyOpen && !compactWindow)
             .onGeometryChange(for: Bool.self) { geo in

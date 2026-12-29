@@ -30,8 +30,8 @@ check("isActive && isPlaying" in p, "只有当前页在播才取帧")
 # 每个播放器都要在起播前挂好：起播中再挂会让画面和声音顿一下
 check(p.count("ambient.attach(") == 5, "五处新建播放器都提前挂好取帧")
 check(p.count("ambient.detach()") == 3, "离开、重建、还给预热池都摘掉")
-check("lightsOff: Bool { commentsOpen && !touchpadEngaged }" in p and ".opacity(fullPicture || lightsOff || coverDimmed ? 0 : 1)" in p
-      and ".opacity(settled && !lightsOff ? 1 : 0)" in p and "settled && !lightsOff," in p, "看评论时两层光都关掉，也不再取帧")
+check("lightsOff: Bool { commentsOpen && !touchpadEngaged && !(commentDrag?.leaving ?? false) }" in p and ".opacity(fullPicture || lightsOff || coverDimmed ? 0 : 1)" in p
+      and "restrictsPlaybackToPane ? 1 : 0) && !lightsOff" in p and ".opacity(visible ? 1 : 0)" in p and "isActive && isPlaying && visible," in p, "看评论时两层光都关掉，也不再取帧")
 g = (root / "DouDuo/DYGalleryMusic.swift").read_text()
 check("DYAmbientLight" not in g and "DYCoverBackdrop" not in g, "图文看评论时四周也是纯黑")
 i, d, l = p.index("DYAmbientStage("), p.index("DYDanmakuLayer("), p.index("DYCoverBackdrop(url: posterURL)")

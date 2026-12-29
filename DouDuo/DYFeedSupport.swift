@@ -89,6 +89,8 @@ struct DYSignWaitHint: View {
 /// 左下信息区底下的暗色渐变：白色画面上白字也看得清。不挡触摸
 struct DYInfoScrim: View {
     let height: CGFloat
+    @Environment(\.dyCommentsOpen) private var commentsOpen
+    @Environment(\.dyCommentDrag) private var commentDrag
     var body: some View {
         LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black.opacity(0.28), location: 0.45),
                                .init(color: .black.opacity(0.5), location: 1)], startPoint: .top, endPoint: .bottom)
@@ -98,5 +100,6 @@ struct DYInfoScrim: View {
             .ignoresSafeArea()
             .allowsHitTesting(false)
             .animation(.easeOut(duration: 0.15), value: height)
+            .modifier(DYCommentReveal(hidden: commentsOpen, drag: commentDrag))
     }
 }
