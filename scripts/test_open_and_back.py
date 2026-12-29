@@ -36,4 +36,8 @@ check(".onChange(of: seekPreview)" not in p, "整页不监听拖动位置")
 hud = p[p.index("private var seekHUD"):p.index("private func progressBar")]
 check("DDSeekReader(scrub: scrub)" in hud and not re.search(r"\b(seekPreview|seekDelta|previewImage)\b", hud), "预览气泡在自己那一层里读")
 check(".task(id: isCurrent && danmakuOn)" in read("DYVideoPage.swift"), "弹幕关着不下载")
+push, slide = read("DYPagePush.swift"), read("DYSlideCover.swift")
+check("guard nav.transitionCoordinator == nil else { return retry() }" in push, "作者页：动画没走完时点返回要记着，走完再退，不能丢")
+close = slide[slide.index("    func close() {"):slide.index("// MARK: 从格子放大")]
+check(close.index("presentedViewController?.isBeingDismissed") < close.index("        closing = true"), "滑入的页：上面那页正在收时先等，不能先记成已经在关")
 raise SystemExit(bool(fails))

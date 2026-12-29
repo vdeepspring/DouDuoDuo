@@ -65,10 +65,13 @@ struct DYPagePush<Item: Identifiable, Root: View, Page: View>: UIViewControllerR
         var onShown: () -> Void = {}
         private var pushed = false
         private var edge: DYEdgeBackDrag?
+        private var waiting = false
 
         func sync() {
-            // 上一次推入 / 返回还没走完就先等着，走完在 didShow 里补
-            guard let nav, wantsPage != pushed, nav.transitionCoordinator == nil else { return }
+            guard let nav, wantsPage != pushed else { return }
+            // 有动画没走完就先等着。不能只指望 didShow 来补：作者页上面盖的视频正在缩回格子时也算在走动画，
+            // 那个走完不会报 didShow，这次返回就丢了，之后怎么点都没反应
+            guard nav.transitionCoordinator == nil else { return retry() }
             if wantsPage {
                 guard let page else { return }
                 pushed = true
@@ -79,6 +82,15 @@ struct DYPagePush<Item: Identifiable, Root: View, Page: View>: UIViewControllerR
                 pushed = false
                 nav.setNavigationBarHidden(true, animated: true)
                 nav.popViewController(animated: true)
+            }
+        }
+
+        private func retry() {
+            guard !waiting else { return }
+            waiting = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                self?.waiting = false
+                self?.sync()
             }
         }
 

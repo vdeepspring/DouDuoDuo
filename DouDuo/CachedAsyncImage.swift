@@ -139,7 +139,19 @@ final class ImageCache {
     }
 
     /// 下载并写盘，返回原始数据；解不成图片的当没拿到
+    /// 连接半路断掉（-1005 这类）隔一会儿再试两次：以前断一次，那一格就一直是灰的
     private func download(_ url: URL) async -> Data? {
+        for pause in [0.6, 2.0] {
+            let (data, retry) = await attempt(url)
+            guard data == nil, retry else { return data }
+            try? await Task.sleep(for: .seconds(pause))
+            if Task.isCancelled { return nil }
+        }
+        return await attempt(url).data
+    }
+
+    /// retry：是网络断了，不是图本身有问题
+    private func attempt(_ url: URL) async -> (data: Data?, retry: Bool) {
         do {
             var req = URLRequest(url: url)
             req.cachePolicy = .returnCacheDataElseLoad
@@ -148,15 +160,15 @@ final class ImageCache {
             guard UIImage(data: data) != nil else {
                 // 诊断：图片拉回来但解不出来（403 文本 / heic 不支持等）——之前一律静默变空白
                 DYLiveModel.log("DDIMG fail http=\(code) bytes=\(data.count) head=\(data.prefix(4).map { String(format: "%02x", $0) }.joined()) host=\(url.host ?? "") ext=\(url.pathExtension)")
-                return nil
+                return (nil, false)
             }
             // 写磁盘持久化（后台队列，不阻塞）
             let path = diskPath(url)
             io.async { try? data.write(to: path, options: .atomic) }
-            return data
+            return (data, false)
         } catch {
             DYLiveModel.log("DDIMG error host=\(url.host ?? "") \((error as NSError).code)")
-            return nil
+            return (nil, url.isFileURL == false && (error as? URLError)?.code != .cancelled)
         }
     }
 }

@@ -144,6 +144,7 @@ final class DYSlideHost: UIHostingController<AnyView>, UIViewControllerTransitio
     var onGone: (() -> Void)?
     private var backBlocked = false
     private var closing = false
+    private var waitingToClose = false
     private var edge: DYEdgeBackDrag?
     /// 等滑入开始才装的内容；holding 为真时 show 只记下最新的一份
     private var held: AnyView?
@@ -212,6 +213,16 @@ final class DYSlideHost: UIHostingController<AnyView>, UIViewControllerTransitio
             }
             return
         }
+        // 上面那页正在收（视频缩回格子）时系统会丢掉这次关闭，closing 又已经记上，之后就再也关不掉了：等它收完
+        if presentedViewController?.isBeingDismissed == true {
+            guard !waitingToClose else { return }
+            waitingToClose = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                self?.waitingToClose = false
+                self?.close()
+            }
+            return
+        }
         closing = true
         // 自己上面还盖着别的页时，从底下那层一起收
         (presentedViewController == nil ? self : presentingViewController ?? self).dismiss(animated: true)
@@ -253,6 +264,8 @@ final class DYSlideHost: UIHostingController<AnyView>, UIViewControllerTransitio
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        // 缩回去的半路又被手指拉回来：还在屏幕上，返回要能再点
+        if !isBeingDismissed { closing = false }
         guard let zoom else { return }
         DYOpenProbe.slid()
         zoom()?.anchors.settle()
