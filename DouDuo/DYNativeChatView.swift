@@ -223,7 +223,7 @@ final class DYNativeChatModel: ObservableObject {
 /// 每个会话最近 60 条消息落盘：再次打开立刻有内容
 @MainActor
 enum DYNativeChatStore {
-    private struct Item: Codable { let s: UInt64; let t: Int; let u: UInt64; let c: UInt64; let b: String; let sec: String; let i: UInt64; let cid: String }
+    private struct Item: Codable, Sendable { let s: UInt64; let t: Int; let u: UInt64; let c: UInt64; let b: String; let sec: String; let i: UInt64; let cid: String }
     private static func url(_ id: String) -> URL {
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("native-chat", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -231,11 +231,27 @@ enum DYNativeChatStore {
         let safe = (scope + "_" + id).replacingOccurrences(of: "[^A-Za-z0-9_]", with: "_", options: .regularExpression)
         return dir.appendingPathComponent(safe + ".json")
     }
+    /// 编码和写盘在这条队列上做
+    private static let queue = DispatchQueue(label: "douduo.chat-store", qos: .utility)
+    /// 还没写完的：这时重新打开会话，读盘会拿到旧的
+    private static var writing: [URL: (turn: Int, items: [Item])] = [:]
+    private static var turn = 0
+
+    /// 等排着的都写完。删账号的聊天记录之前要等，不然删完又被写回来
+    static func drain() { queue.sync {} }
+    /// 跟聊天记录一起删的别的小文件也走这条队列
+    static func write(_ url: URL, _ encode: @escaping @Sendable () -> Data?) {
+        queue.async { if let d = encode() { try? d.write(to: url, options: .atomic) } }
+    }
+
+    /// 仍在主线程读：最多 60 条，要跟换会话同一帧铺上，晚一拍会先空一下再滚到底
     static func load(_ id: String) -> [DYIMMessage] {
         #if DEBUG
         if DYMessageFixture.enabled { return DYMessageFixture.messages(id) }
         #endif
-        guard let d = try? Data(contentsOf: url(id)), let items = try? JSONDecoder().decode([Item].self, from: d) else { return [] }
+        let file = url(id)
+        guard let items = writing[file]?.items
+                ?? (try? Data(contentsOf: file)).flatMap({ try? JSONDecoder().decode([Item].self, from: $0) }) else { return [] }
         return items.map {
             var m = DYIMMessage(serverID: $0.s, type: $0.t, sender: $0.u, createdMS: $0.c, content: $0.b)
             m.secSender = $0.sec; m.index = $0.i; m.clientID = $0.cid
@@ -244,7 +260,16 @@ enum DYNativeChatStore {
     }
     static func save(_ id: String, _ list: [DYIMMessage]) {
         let items = list.filter { $0.serverID > 0 }.map { Item(s: $0.serverID, t: $0.type, u: $0.sender, c: $0.createdMS, b: $0.content, sec: $0.secSender, i: $0.index, cid: $0.clientID) }
-        if let d = try? JSONEncoder().encode(items) { try? d.write(to: url(id), options: .atomic) }
+        let file = url(id)
+        turn += 1
+        let mine = turn
+        writing[file] = (mine, items)
+        queue.async {
+            if let d = try? JSONEncoder().encode(items) { try? d.write(to: file, options: .atomic) }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { if writing[file]?.turn == mine { writing[file] = nil } }
+            }
+        }
     }
 }
 
@@ -532,37 +557,51 @@ struct DYEncryptedImage: View {
 
     private func load() async {
         guard let url else { failed = true; return }
-        if let hit = DYEncryptedImageCache.get(url) { image = hit; return }
+        if let hit = DYEncryptedImageCache.memory(url) { image = hit; return }
+        // 读盘、解密、解码都在后台：一张原图几 MB，放主线程滑到它就顿一下
+        let saved = await Task.detached(priority: .userInitiated, operation: { DYEncryptedImageCache.disk(url) }).value
+        // 等的这会儿格子可能已经换成别的图了，后台那步不会跟着取消
+        guard !Task.isCancelled else { return }
+        if let saved { image = saved; return }
         do {
             let (data, resp) = try await URLSession.shared.data(from: url)
             guard (resp as? HTTPURLResponse)?.statusCode == 200 else { failed = true; return }
-            guard let plain = DYEncryptedImageCache.decrypt(data, hexKey: skey), let img = UIImage(data: plain) else {
+            let key = skey
+            let opened = await Task.detached(priority: .userInitiated, operation: { DYEncryptedImageCache.open(url, data, hexKey: key) }).value
+            guard !Task.isCancelled else { return }
+            guard let img = opened else {
                 DYLiveModel.log("DDNATIVECHAT img decrypt fail bytes=\(data.count)")
                 failed = true; return
             }
-            DYEncryptedImageCache.put(url, plain, img)
             image = img
         } catch { failed = true }
     }
 }
 
 enum DYEncryptedImageCache {
-    private static let mem = NSCache<NSURL, UIImage>()
+    private static let mem: NSCache<NSURL, UIImage> = { let c = NSCache<NSURL, UIImage>(); c.totalCostLimit = 96 << 20; return c }()
     private static func file(_ url: URL) -> URL {
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("native-chat-img", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let key = SHA256.hash(data: Data((url.host ?? "") .utf8) + Data(url.path.utf8)).map { String(format: "%02x", $0) }.joined()
         return dir.appendingPathComponent(key)
     }
-    static func get(_ url: URL) -> UIImage? {
-        if let m = mem.object(forKey: url as NSURL) { return m }
-        guard let d = try? Data(contentsOf: file(url)), let img = UIImage(data: d) else { return nil }
-        mem.setObject(img, forKey: url as NSURL)
-        return img
+    static func memory(_ url: URL) -> UIImage? { mem.object(forKey: url as NSURL) }
+    /// 以前解密好存在本机的。后台调用
+    static func disk(_ url: URL) -> UIImage? {
+        (try? Data(contentsOf: file(url))).flatMap(UIImage.init(data:)).map { keep(url, $0) }
     }
-    static func put(_ url: URL, _ data: Data, _ img: UIImage) {
-        mem.setObject(img, forKey: url as NSURL)
-        try? data.write(to: file(url), options: .atomic)
+    /// 解密刚下载的并存下来。后台调用
+    static func open(_ url: URL, _ data: Data, hexKey: String) -> UIImage? {
+        guard let plain = decrypt(data, hexKey: hexKey), let img = UIImage(data: plain) else { return nil }
+        try? plain.write(to: file(url), options: .atomic)
+        return keep(url, img)
+    }
+    /// 顺手解好码再交出去，不留到上屏那一帧
+    private static func keep(_ url: URL, _ img: UIImage) -> UIImage {
+        let ready = img.preparingForDisplay() ?? img
+        mem.setObject(ready, forKey: url as NSURL, cost: ready.cgImage.map { $0.bytesPerRow * $0.height } ?? 0)
+        return ready
     }
     static func decrypt(_ data: Data, hexKey: String) -> Data? {
         var key = Data()

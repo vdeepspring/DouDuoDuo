@@ -649,7 +649,8 @@ final class DYNativeIM {
         let payload = DYPB.field(1, c.id) + DYPB.field(2, UInt64(c.type)) + DYPB.field(3, c.shortID)
             + DYPB.field(4, 0) + DYPB.field(5, before) + DYPB.field(6, UInt64(limit))
         let body = try await call(.messages, payload)
-        let list = (body[1] ?? []).compactMap { $0.data.flatMap(Self.message) }
+        let raws = (body[1] ?? []).compactMap(\.data)
+        let list = await Task.detached(priority: .userInitiated) { raws.compactMap(Self.message) }.value
         let next = body.int(2) ?? (list.map(\.index).min() ?? 0)
         return (list, (body.int(3) ?? 0) != 0, next)
     }
@@ -675,7 +676,8 @@ final class DYNativeIM {
         }
     }
     private func saveUserCache() {
-        if let d = try? JSONEncoder().encode(Array(userCache.values)) { try? d.write(to: Self.userCacheURL, options: .atomic) }
+        let list = Array(userCache.values)
+        DYNativeChatStore.write(Self.userCacheURL) { try? JSONEncoder().encode(list) }
     }
 
     /// 批量补头像昵称：先查缓存（按 uid），缺的走网页版 im/user/info（同官方私信页：按 sec_uid 批量，原生签名直连）

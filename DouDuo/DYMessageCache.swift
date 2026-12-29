@@ -224,6 +224,7 @@ final class DYMessageCache: ObservableObject {
     /// 不分账号存的头像昵称、私信图片缓存也一并清掉
     static func purge(scope: String) {
         guard !scope.isEmpty else { return }
+        DYNativeChatStore.drain()
         let fm = FileManager.default
         let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
