@@ -60,7 +60,9 @@ enum DYDuoMetrics {
     static func bottomSafeAreaExtension(in geo: GeometryProxy) -> CGFloat {
         let inset = geo.safeAreaInsets.bottom
         let physicalBottom = windowBottomInset
-        return inset <= physicalBottom + 1 ? min(inset, physicalBottom) : 0
+        if inset <= physicalBottom + 1 { return min(inset, physicalBottom) }
+        // 标签栏在底部时安全区多出它那一截，也要铺过去；再高的是键盘，不能算
+        return MainActor.assumeIsolated { DYSideColumn.shared.barAtBottom } && inset <= physicalBottom + 100 ? inset : 0
     }
 
     static func mediaBottomPadding(_ containerInset: CGFloat) -> CGFloat {
@@ -569,63 +571,17 @@ struct DYInlineCommentOverlay: ViewModifier {
 
 extension View {
     func dyBottomSheet<Panel: View>(isPresented: Binding<Bool>, kind: DYBottomSheetKind,
-                                   hidesStatusBar: Bool = false,
                                    @ViewBuilder content: @escaping () -> Panel) -> some View {
-        modifier(DYBottomSheetPresenter(isPresented: isPresented, kind: kind,
-                                        hidesStatusBar: hidesStatusBar, panel: content))
-    }
-
-    @ViewBuilder
-    func dyCommentStatusVisibility(hidden: Bool) -> some View {
-        toolbarVisibility(hidden ? .hidden : .automatic, for: .statusBar)
+        modifier(DYBottomSheetPresenter(isPresented: isPresented, kind: kind, panel: content))
     }
 }
 
-struct DYCommentBarPolicy: ViewModifier {
-    let hidesStatus: Bool
-    let usesHorizontalStatus: Bool
-    /// 首页有侧边标签栏：竖排一关它会先跳到底部再消失，得等它藏好；关评论时反过来，要先恢复竖排它才回到侧边
-    var hasTabBar = false
-    /// 换状态栏排法会让整个窗口重新排版，压在动画中间就掉帧，所以等面板到位再换
-    @State private var hidden = false
-    @State private var horizontal = false
-
-    @ViewBuilder func body(content: Content) -> some View {
-        content
-            .toolbarVerticalBehavior(hidden || horizontal ? .disabled : .automatic)
-            .dyCommentStatusVisibility(hidden: hidden)
-            .task(id: hidesStatus) {
-                guard hidden != hidesStatus else { return }
-                if !hidesStatus { await restoreLater() }
-                if hidesStatus || !hasTabBar && !DYCommentDrag.recentlyCommitted {
-                    // 面板首帧要现搭评论列表，动画会晚起步；先让出这一帧，主线程空下来才开始计时
-                    try? await Task.sleep(for: .milliseconds(20))
-                    try? await Task.sleep(for: .seconds(DYCommentMotion.seconds + 0.1))
-                }
-                if !Task.isCancelled { hidden = hidesStatus; released() }
-            }
-            .task(id: usesHorizontalStatus) {
-                guard horizontal != usesHorizontalStatus else { return }
-                // 侧栏评论：也等视频滑到位再换。只等 60 毫秒时正好压在滑动开头，视频会愣 0.15 秒才动
-                if usesHorizontalStatus, hasTabBar { try? await Task.sleep(for: .seconds(DYCommentMotion.seconds + 0.12)) }
-                if !usesHorizontalStatus { await restoreLater() }
-                if !Task.isCancelled { horizontal = usesHorizontalStatus; released() }
-            }
-            .onChange(of: hidesStatus || usesHorizontalStatus, initial: true) { _, on in
-                DYSideColumn.shared.holdForComments(on)
-                if on, hasTabBar { DYSideColumn.shared.commentBars = true }
-            }
-    }
-
-    /// 时间、信号最后回来：换状态栏排法时系统会让画面停一下，等光和按钮都在屏幕上了再换
-    private func restoreLater() async {
-        if DYCommentDrag.recentlyCommitted { try? await Task.sleep(for: .milliseconds(80)) }
-    }
-
-    /// 竖排恢复了，标签栏才能回来
-    private func released() {
-        guard hasTabBar, !hidden, !horizontal, !hidesStatus, !usesHorizontalStatus else { return }
-        DYSideColumn.shared.commentBars = false
+/// 时间、信号的排法只看合没合上，开关评论不换：换一次整个窗口都要重排，看着就是竖的横的来回跳。
+/// 内屏一直横着（侧栏评论、作者栏要占右边那一列），外屏一直竖着（评论从下面上来，碰不到右上角）
+struct DYSteadyStatusBar: ViewModifier {
+    @Environment(\.dyHingeClosed) private var hingeClosed
+    func body(content: Content) -> some View {
+        content.toolbarVerticalBehavior(hingeClosed ? .automatic : .disabled)
     }
 }
 
@@ -634,14 +590,12 @@ struct DYCommentBarPolicy: ViewModifier {
 private struct DYBottomSheetPresenter<Panel: View>: ViewModifier {
     @Binding var isPresented: Bool
     let kind: DYBottomSheetKind
-    let hidesStatusBar: Bool
     @ViewBuilder var panel: () -> Panel
 
     func body(content: Content) -> some View {
         content.fullScreenCover(isPresented: $isPresented) {
             DYEdgeBottomPanel(kind: kind, panel: panel)
                 .presentationBackground(.clear)
-                .dyCommentStatusVisibility(hidden: hidesStatusBar)
         }
     }
 }
@@ -820,8 +774,6 @@ struct DYCommentPlayerLayout<Video: View>: View {
     @State private var openedCommentsManually = false
     @State private var bookFoldComments = false
     @State private var drag = DYCommentDrag()
-    /// 看评论时状态栏换了排法，文案和按钮照关掉评论后的位置摆
-    @State private var heldInsets: EdgeInsets?
     @State private var residentComments = false
     /// 沉浸：「更多」里的沉浸播放和退出键是同一个开关
     private var cleanScreen: Bool { DYImmersiveState.shared.listOn }
@@ -877,7 +829,7 @@ struct DYCommentPlayerLayout<Video: View>: View {
             ZStack(alignment: .topLeading) {
                 // 关评论时视频区往外展开，露出来的那一截不闪底色（同推荐页 DYCommentStage）
                 DYPaneBackdrop(on: layout.sideBySide && !layout.resident, url: commentItem?.cover.flatMap(URL.init(string:)))
-                video(heldInsets ?? geo.safeAreaInsets)
+                video(geo.safeAreaInsets)
                     .environment(\.dyStandaloneBack, onBack)
                     .environment(\.dyStandaloneBackIdentifier, backIdentifier)
                     .environment(\.duoInlineVideoNavigation, layout.showsPane || showsComments)
@@ -913,7 +865,7 @@ struct DYCommentPlayerLayout<Video: View>: View {
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
-            .background(Color.ddBackground.ignoresSafeArea())
+            .background(Color.black.ignoresSafeArea())   // 放视频的地方：出画前、资料没到时都是黑底，同首页
             .toolbar(.hidden, for: .navigationBar)
             .onChange(of: layout.resident && layout.sideBySide, initial: true) { _, bookFold in
                 bookFoldComments = bookFold
@@ -922,7 +874,6 @@ struct DYCommentPlayerLayout<Video: View>: View {
             .onChange(of: commentPane, initial: true) { was, open in
                 drag.paneChanged(open: open, width: commentWidth, animated: was != open)
             }
-            .onChange(of: DYSideColumn.shared.held) { _, held in heldInsets = held ? geo.safeAreaInsets : nil }
             .onChange(of: commentWidth) { _, width in
                 if commentPane { drag.paneChanged(open: true, width: width, animated: false) }
             }
@@ -937,7 +888,7 @@ struct DYCommentPlayerLayout<Video: View>: View {
             .dyBottomSheet(isPresented: Binding(
                 get: { showsComments && placement == nil && !layout.sideBySide && !layout.resident },
                 set: { if placement == nil && !layout.sideBySide && !layout.resident { showComments = $0 } }
-            ), kind: .comments, hidesStatusBar: hidesCommentStatus) {
+            ), kind: .comments) {
                 if let aweme = commentItem {
                     DYCommentSheet(bridge: bridge, aweme: aweme, onClose: { showComments = false }, focus: focus)
                 }
@@ -948,8 +899,7 @@ struct DYCommentPlayerLayout<Video: View>: View {
         .ignoresSafeArea(showsComments || residentComments ? .keyboard : [], edges: .bottom)
         .ignoresSafeArea(.container, edges: presentsLandscapeComments ? [.top, .horizontal]
                          : hidesCommentStatus ? .horizontal : [])
-        .modifier(DYCommentBarPolicy(hidesStatus: hidesCommentStatus,
-                                     usesHorizontalStatus: horizontalCommentStatus))
+        .modifier(DYSteadyStatusBar())
     }
 }
 

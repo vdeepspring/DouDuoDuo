@@ -424,9 +424,13 @@ struct PlayerPage: View {
     @Environment(\.dyCommentDrag) private var commentDrag
     /// 侧栏评论开着时，视频页左右各有这么宽在画面外
     private var sideInset: CGFloat { commentDrag?.edgeInset ?? 0 }
-    /// 弹幕给按钮列让出的边；开着评论时按钮列已经收起，左右铺满
+    /// 弹幕给按钮列让出的边；开着评论时按钮列已经收起，左右铺满。
+    /// 外屏的时间、信号一直竖在右上角，那一列还是要让，不然弹幕从它后面穿过去
     private var danmakuInsets: EdgeInsets {
         guard commentsOpen || restrictsPlaybackToPane else { return chromeInsets }
+        if hingeClosed, sideInset == 0 {
+            return EdgeInsets(top: chromeInsets.top, leading: chromeInsets.leading, bottom: restrictsPlaybackToPane ? 0 : chromeInsets.bottom, trailing: chromeInsets.trailing)
+        }
         return EdgeInsets(top: chromeInsets.top, leading: sideInset, bottom: restrictsPlaybackToPane || sideInset > 0 ? 0 : chromeInsets.bottom,
                           trailing: sideInset)
     }

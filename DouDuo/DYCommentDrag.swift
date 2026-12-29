@@ -38,7 +38,6 @@ final class DYCommentDrag {
     /// 最近一次拖到底关掉的时刻：面板已经不在屏幕上，按钮列不用再等它
     private static var lastCommit = Date.distantPast
     static var justCommitted: Bool { Date().timeIntervalSince(lastCommit) < 0.1 }
-    static var recentlyCommitted: Bool { Date().timeIntervalSince(lastCommit) < 0.3 }
 
     func paneChanged(open: Bool, width: CGFloat, animated: Bool) {
         if open { paneWidth = width }
@@ -266,6 +265,38 @@ struct DYCommentReveal: ViewModifier {
             .accessibilityHidden(hidden)
             .modifier(DYPanelClip(drag: clips ? drag : nil, tracks: hidden, on: hidden && leaving, origin: origin))
             .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { origin = $0 }
+    }
+}
+
+/// 首页的标签栏：评论开着时藏起来，决定关掉的那一刻就放出来，跟面板一起走，不等面板收完再跳出来。
+/// 单独一层读 leaving，免得开关评论时整个首页重算
+struct DYFeedTabBar: ViewModifier {
+    let hidden: Bool
+    let comments: Bool
+    let drag: DYCommentDrag
+    /// 标签栏在底部时，底下一共空出多少（含指示条）
+    @State private var full: CGFloat = 0
+    /// 眼下系统真的空出了多少
+    @State private var now: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        let shown = !hidden && !(comments && !drag.leaving)
+        content
+            // 被评论藏起来的时候照样留着它的位置，放出来时文案、按钮、面板都不用动。
+            // 按实际差多少补多少：系统的安全区比标签栏晚一帧到，照开关来补会先塌一下再顶回去
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Color.clear
+                    .frame(height: !hidden && DYSideColumn.shared.barAtBottom ? max(0, full - now) : 0)
+                    .allowsHitTesting(false)
+                    // 只有这一块不带动画。写成 .animation(nil) 挂在 content 上，面板滑走的动画会一起没了
+                    .transaction { $0.animation = nil }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { inset in
+                now = inset
+                let extra = inset - DYDuoMetrics.windowBottomInset
+                if shown, extra > 1, extra <= 100 { full = inset }
+            }
+            .toolbarVisibility(shown ? .visible : .hidden, for: .tabBar)
     }
 }
 

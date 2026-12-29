@@ -324,7 +324,7 @@ struct DYStatusColumnAlign: ViewModifier {
     @State private var lastProbe = ""
 
     func body(content: Content) -> some View {
-        let column = onLeft ? DYDuoMetrics.windowLeftInset : DYSideColumn.shared.heldRightInset ?? DYDuoMetrics.windowRightInset
+        let column = onLeft ? DYDuoMetrics.windowLeftInset : DYDuoMetrics.windowRightInset
         // 内屏竖拿没有系统竖栏可对：对准右上角的电量圈
         let corner: CGFloat = enabled ? DYSideColumn.statusRingShift : 0
         let shift = max(corner, Self.shift(enabled: enabled, column: column, optical: theme.media.expandedRailOpticalInset))

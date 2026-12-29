@@ -190,11 +190,10 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
                     // 内屏竖拿跟时间中线对齐；外屏跟摄像头平齐；内屏横拿离顶边 16；分屏窄窗排在时间下面，贴近一点
                     .padding(.top, DYSideColumn.tabsBesideClock(width: feedHost.width) ? 30
                              : hingeClosed ? DYSideColumnTabs.cameraTop : !DYSideColumn.shared.barAtBottom ? 16 : 8)
-                    .padding(.top, DYSideColumn.tabsBesideClock(width: feedHost.width) ? 0 : DYSideColumn.shared.heldTopInset ?? 0)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .padding(capsuleOnLeft ? .leading : .trailing,
                              hingeClosed && feedHost.height > feedHost.width ? DYSideColumn.width : 0)
-                    .ignoresSafeArea(.container, edges: DYSideColumn.tabsBesideClock(width: feedHost.width) || DYSideColumn.shared.heldTopInset != nil ? [.horizontal, .top] : .horizontal)
+                    .ignoresSafeArea(.container, edges: DYSideColumn.tabsBesideClock(width: feedHost.width) ? [.horizontal, .top] : .horizontal)
             }
             }
             .modifier(DYCommentReveal(hidden: commentChromeHidden, drag: commentDrag, clips: true))
@@ -238,10 +237,6 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
         // 简洁/极简模式的 ignoresSafeArea 已在 layoutRoot 上，这里不重复加，避免影响侧边栏的安全区测量。
         .coordinateSpace(.named("douduo.feed"))
         .environment(\.dyCommentsOpen, commentsOpen)
-        // 外屏叠放评论时状态栏让位（与经典首页同口径）
-        .modifier(DYCommentBarPolicy(hidesStatus: hidesCommentStatus,
-                                     usesHorizontalStatus: horizontalCommentStatus,
-                                     hasTabBar: true))
         // 直播间返回键只保留 DYLiveRoomPage 里那一颗画面内「返回」胶囊：
         // 主视图不挂 NavigationStack / toolbar，避免 Duo 系统侧栏再渲染一个重复的返回按钮。
     }
@@ -256,7 +251,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
                     .tint(nil)
                     .environment(\.colorScheme, scheme)   // 评论等面板仍跟随系统
                     .background(Color.black.ignoresSafeArea())   // 放视频的地方，出画前保持黑底
-                    .toolbarVisibility(hidesSystemBar ? .hidden : .visible, for: .tabBar)
+                    .modifier(DYFeedTabBar(hidden: hidesSystemBar, comments: commentChromeHidden && !showMessages, drag: commentDrag))
                     .toolbarColorScheme(.dark, for: .tabBar)
             } label: { columnLabel("首页", "dy.home", .home) }
             Tab(value: DYMainTab.messages) {
@@ -280,6 +275,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
                     .tint(nil)
             } label: { columnLabel("我的", "dy.person", .mine) }
         }
+        .modifier(DYSteadyStatusBar())
         // 选中图标用黑 / 白，不用系统蓝；页面内容里再还原
         .tint(Color.primary)
         // 首页背后是视频：标签栏跟按钮列一样按深色画；信息 / 我的跟随系统
@@ -295,12 +291,12 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
             showMessages = t != .home
         })
     }
-    /// 系统标签栏让位：评论 / 作者整页 / 直播间 / 沉浸 / 外屏横放看视频
+    /// 系统标签栏让位（评论另算，见 DYFeedTabBar）：作者整页 / 直播间 / 沉浸 / 外屏横放看视频
     /// 只在停在首页时算：在信息 / 我的页合上手机，首页不重新排版，还记着内屏的宽高，
     /// 会误判成「外屏横放」，把整个标签栏藏掉
     private var hidesSystemBar: Bool {
         guard !showMessages else { return false }
-        return commentChromeHidden || DYSideColumn.shared.commentBars || authorPaneOpen || (tab == .live && (live.clean || live.entered))
+        return authorPaneOpen || (tab == .live && (live.clean || live.entered))
             || (DYImmersiveState.shared.on && tab != .live) || hidesConceptNavForLandscape
     }
 
@@ -315,6 +311,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
         } page: { a in
             DYAuthorScreen(bridge: bridge, author: a, onClose: { closeAuthorFull() })
                 .dySwipeRightToClose { closeAuthorFull() }
+                .modifier(DYSteadyStatusBar())
         }
         .ignoresSafeArea()
         .onChange(of: authorCovers) { _, covers in
@@ -478,10 +475,6 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
         (bookFoldComments || (duoLandscapeWindow && showComments))
             && !showSearch && !authorCovers && tab != .live && commentItem != nil
     }
-    private var hidesCommentStatus: Bool {
-        (hingeClosed || stacksLandscapeComments) && !residentComments && showComments && !showSearch
-            && !authorCovers && tab != .live && commentItem != nil
-    }
     /// 评论打开 → 顶栏、右侧栏、模块圆钮、视频上的按钮全部收起，评论在最顶层
     /// 评论打开或半折常驻 → 菜单和视频上的按钮全部收起，评论在最顶层（与经典 hidesVideoChrome 同口径）
     private var commentsOpen: Bool {
@@ -511,7 +504,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
         DYCommentStage(geo: geo, drag: commentDrag, bridge: bridge, aweme: commentItem, showComments: $showComments,
                        showSearch: showSearch, isLive: tab == .live,
                        stacksLandscapeComments: stacksLandscapeComments,
-                       hidesCommentStatus: hidesCommentStatus, horizontalCommentStatus: horizontalCommentStatus,
+                       horizontalCommentStatus: horizontalCommentStatus,
                        authorPane: (id: showsAuthorPane ? authorFullTarget?.id : nil,
                                     workOpen: authorWorkOpen, supportsSidePanel: authorSidePanel),
                        authorPaneFraction: Self.authorPaneFraction(geo),
@@ -611,8 +604,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
                     .onAppear { insets = geo.safeAreaInsets
                     }
                     // 看评论时状态栏换了排法，文案和按钮照关掉评论后的位置摆
-                    .onChange(of: geo.safeAreaInsets) { _, v in if !DYSideColumn.shared.held { insets = v } }
-                    .onChange(of: DYSideColumn.shared.held) { _, held in if !held, insets != geo.safeAreaInsets { insets = geo.safeAreaInsets } }
+                    .onChange(of: geo.safeAreaInsets) { _, v in insets = v }
             }
         }
         .onChange(of: tab) { _, t in

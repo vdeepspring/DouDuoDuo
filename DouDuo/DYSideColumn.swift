@@ -12,66 +12,19 @@ final class DYSideColumn {
 
     /// 合上用外屏（由根视图 DYHingeStateRoot 写入）。系统启动后约一秒才报开合，
     /// 这之前先按上次的来，不然频道栏先按内屏摆、再跳到外屏的位置
-    var closed = DYDuoMetrics.isDuoHardware && UserDefaults.standard.bool(forKey: DYSideColumn.lastClosedKey) {
-        didSet { if closed != oldValue { letGo() } }
-    }
+    var closed = DYDuoMetrics.isDuoHardware && UserDefaults.standard.bool(forKey: DYSideColumn.lastClosedKey)
     nonisolated static let lastClosedKey = "douyin_duo_last_closed_v1"
     /// 系统竖栏（摄像头 / 时间那一侧）在左边：外屏横放时可能出现，由根视图写入
     private(set) var systemEdgeLeft = false
     /// 系统把标签栏横放在底部（内屏竖着拿），由根视图写入
     private(set) var barAtBottom = false
-    /// 首页：评论占着状态栏期间标签栏不能露面，等竖排恢复了再回来
-    var commentBars = false
-    /// 开评论会换状态栏排法，系统报的竖栏位置跟着变。按钮列要照关掉评论后的位置摆，这期间沿用原来的
-    private(set) var held = false
-    @ObservationIgnored private var holdToken = 0
-    @ObservationIgnored private var rawAtBottom = false
-    @ObservationIgnored private var rawTop: CGFloat = 0
-    private(set) var heldRightInset: CGFloat?
-    /// 状态栏横排时窗口顶上会多出一截安全区，频道栏不能被它顶下去
-    private(set) var heldTopInset: CGFloat?
-    @ObservationIgnored private var rawEdgeLeft = false
 
-    func setSystemEdgeLeft(_ v: Bool) {
-        rawEdgeLeft = v
-        if !held, systemEdgeLeft != v { systemEdgeLeft = v }
-    }
-
-    func setBarAtBottom(_ v: Bool) {
-        rawAtBottom = v
-        if !held, barAtBottom != v { barAtBottom = v }
-    }
-
-    func holdForComments(_ on: Bool) {
-        holdToken += 1
-        if on {
-            guard !held else { return }
-            held = true
-            heldRightInset = DYDuoMetrics.windowRightInset
-            heldTopInset = DYDuoMetrics.windowSafeTop
-            return
-        }
-        let mine = holdToken
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(700))
-            if holdToken == mine { letGo() }
-        }
-    }
-
-    /// 开合、转屏后原来的位置就不算数了
-    private func letGo() {
-        guard held else { return }
-        held = false
-        heldRightInset = nil
-        heldTopInset = nil
-        setSystemEdgeLeft(rawEdgeLeft)
-        setBarAtBottom(rawAtBottom)
-        setBarTop(rawTop)
-    }
+    func setSystemEdgeLeft(_ v: Bool) { if systemEdgeLeft != v { systemEdgeLeft = v } }
+    func setBarAtBottom(_ v: Bool) { if barAtBottom != v { barAtBottom = v } }
     /// 窗口窄（直板 iPhone、分屏的窄窗），由根视图写入：标签栏几乎占满底边，右下角没地方再放按钮列
     var narrow = false
     /// 窗口是横的（内屏横着拿），由根视图写入。开侧栏评论时标签栏也会被挪到底部，光看它会当成竖着拿
-    var wide = false { didSet { if wide != oldValue { letGo() } } }
+    var wide = false
     /// 内屏竖拿：竖视频默认铺满，双指捏拢看完整画面（同时收起界面），不写进「铺满」偏好
     static var fillsByDefault: Bool { shared.barAtBottom && !shared.wide && !shared.closed && !shared.narrow }
     /// 系统竖栏里状态栏下面能放按钮的起点（离窗口顶）；没有竖栏时为 0。由根视图写入
@@ -82,8 +35,7 @@ final class DYSideColumn {
         // 模拟器显示不出静音图标：手动加长状态栏
         if top > 0, let extra = ProcessInfo.processInfo.environment["DOUDUO_BAR_EXTRA"].flatMap(Double.init) { top += extra }
         #endif
-        rawTop = top
-        guard !held, abs(top - barTop) > 0.5 else { return }
+        guard abs(top - barTop) > 0.5 else { return }
         DYLiveModel.log("DDCOLUMN barTop=\(Int(top)) was=\(Int(barTop))")
         barTop = top
     }

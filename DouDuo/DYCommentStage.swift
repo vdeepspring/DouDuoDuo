@@ -22,8 +22,6 @@ struct DYCommentStage<Feed: View, Author: View>: View {
     let isLive: Bool
     /// 外屏 / 内屏竖拿时把横屏视频叠在评论上方（系统铰链：DYHingeStateRoot）
     let stacksLandscapeComments: Bool
-    /// 外屏叠放评论时状态栏让位（经典口径）
-    let hidesCommentStatus: Bool
     let horizontalCommentStatus: Bool
     /// 经典简介面板：评论面板顶部显示作者 / 全文
     var showsCaption = false
@@ -193,7 +191,7 @@ struct DYCommentStage<Feed: View, Author: View>: View {
         .dyBottomSheet(isPresented: Binding(
             get: { !showSearch && showComments && placement == nil && !layout.sideBySide && !layout.resident },
             set: { if placement == nil && !(authorPane?.supportsSidePanel ?? false) && !layout.resident { showComments = $0 } }
-        ), kind: .comments, hidesStatusBar: hidesCommentStatus) {
+        ), kind: .comments) {
             if let cur = aweme {
                 DYCommentSheet(bridge: bridge, aweme: cur, onClose: { showComments = false })
             }
@@ -229,14 +227,14 @@ extension DYCommentStage {
 extension DYCommentStage where Author == EmptyView {
     init(geo: GeometryProxy, drag: DYCommentDrag, bridge: DouyinBridge, aweme: DYAweme?, showComments: Binding<Bool>,
          showSearch: Bool, isLive: Bool, stacksLandscapeComments: Bool,
-         hidesCommentStatus: Bool, horizontalCommentStatus: Bool,
+         horizontalCommentStatus: Bool,
          onPage: ((Int) -> Void)? = nil,
          onLiveTap: (() -> Void)? = nil,
          @ViewBuilder feed: @escaping () -> Feed,
          onLayout: @escaping (_ resident: Bool, _ bookFold: Bool) -> Void = { _, _ in }) {
         self.init(geo: geo, drag: drag, bridge: bridge, aweme: aweme, showComments: showComments, showSearch: showSearch,
                   isLive: isLive, stacksLandscapeComments: stacksLandscapeComments,
-                  hidesCommentStatus: hidesCommentStatus, horizontalCommentStatus: horizontalCommentStatus,
+                  horizontalCommentStatus: horizontalCommentStatus,
                   onPage: onPage, onLiveTap: onLiveTap, feed: feed, author: { EmptyView() }, onLayout: onLayout)
     }
 }

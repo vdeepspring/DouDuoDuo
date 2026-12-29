@@ -28,8 +28,8 @@ assert 'DYCommentLift(progress: showsVideoAboveComments ? 1 : 0)' in player
 assert 'DYCommentMotion.animation, value: showsVideoAboveComments' in player
 assert 'needed(zoom: videoScale, moved: restrictsPlaybackToPane)' in player
 assert 'DYCommentMotion.animation, value: commentFrame != nil' in gallery
-# 评论面板不透明；首页先藏标签栏再关竖排，免得底部闪一条
+# 评论面板不透明；首页的标签栏归 DYFeedTabBar 管
 assert 'if opaque { self.background(Color.ddBackground, in: shape) }' in duo
 assert 'opaque: true, onClose: onClose' in duo and 'opaque: kind == .comments' in duo
-assert 'hasTabBar: true' in read_source(root / 'DouDuo/DouyinFeedView.swift')
+assert 'DYFeedTabBar(hidden: hidesSystemBar, comments: commentChromeHidden && !showMessages, drag: commentDrag)' in read_source(root / 'DouDuo/DouyinFeedView.swift')
 print('PASS comment sheet video placement')

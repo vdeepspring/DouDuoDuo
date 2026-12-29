@@ -125,6 +125,7 @@ private struct DYSlideEnvironment: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .modifier(DYSteadyStatusBar())
             .modifier(DYHingeStateRoot())
             .transformEnvironment(\.self) { inner in
                 var merged = outer
