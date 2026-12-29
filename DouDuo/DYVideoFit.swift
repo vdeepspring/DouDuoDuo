@@ -109,6 +109,20 @@ enum DYVideoFit {
         return (from + (to - from) * progress) / shownHeight(rest + (pane - rest) * progress, fill: false)
     }
 
+    /// 侧栏评论跟手开合：视频页始终整宽（rest），画面按完整画面画，用这个倍数从整宽时的大小连续变到侧栏旁边的大小。
+    /// progress 0 是关着，1 是开着
+    static func paneLift(height: CGFloat, rest: CGFloat, pane: CGFloat, videoAspect: Double,
+                         fillWidth: Bool, progress: CGFloat) -> CGFloat {
+        guard rest > 1, height > 1 else { return 1 }
+        let from = paneScale(height: height, rest: rest, pane: rest, videoAspect: videoAspect, fillWidth: fillWidth, progress: 0)
+        let paned = paneScale(height: height, rest: pane, pane: pane, videoAspect: videoAspect, fillWidth: fillWidth, progress: 0)
+        func fitted(_ width: CGFloat) -> CGFloat {
+            contentSize(container: CGSize(width: width, height: height), videoAspect: videoAspect, fillWidth: false).height
+        }
+        let to = pane > 1 ? paned * fitted(pane) / fitted(rest) : from
+        return from + (to - from) * progress
+    }
+
     /// VLC 先按等比 fit 画，再只在需要铺满时放大。Fit 的倍数是 1。
     static func vlcScale(fillWidth: Bool, videoAspect: Double, screenAspect: Double) -> CGFloat {
         guard videoAspect > 0, screenAspect > 0 else { return 1 }

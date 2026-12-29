@@ -369,7 +369,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
             if shown {
                 searchSession = nil
                 commentRailSettle = false
-            } else {
+            } else if !DYCommentDrag.justCommitted {   // 拖到底关掉的：面板已经不在屏幕上，按钮列当场回来
                 settleCommentRail()
             }
         }
@@ -487,9 +487,9 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
     private var commentChromeHidden: Bool { commentsOpen || commentRailSettle }
     /// 评论面板滑下去要这么久，按钮列等它走完再回来
     private static let commentRailSettleDelay: Duration = .seconds(DYCommentMotion.seconds)
-    /// 宽屏的侧栏评论是当场出现的，频道栏和按钮列也当场收起。只靠上面的 if 拆掉，启动后第一次打开时
+    /// 开评论时频道栏和按钮列当场收起。只靠上面的 if 拆掉，启动后第一次打开时
     /// 玻璃会慢慢散，半透明地压在评论上，所以外面这层容器直接不可见
-    private var sidePanelHidesChrome: Bool { commentsOpen && feedHost.width >= DYDuoMetrics.legacyWideMin }
+    private var sidePanelHidesChrome: Bool { commentsOpen }
 
     private func settleCommentRail() {
         commentRailSettle = true

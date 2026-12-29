@@ -436,52 +436,6 @@ enum DYBottomSheetKind {
     case comments, share, options
 }
 
-struct DYSheetDragActions {
-    let update: (CGFloat) -> Void
-    let finish: (Bool) -> Void
-}
-
-extension EnvironmentValues {
-    @Entry var dySheetDrag: DYSheetDragActions? = nil
-}
-
-/// Shared dismissal arbitration. A vertical scroll that began below the top
-/// never becomes a dismissal; a horizontal gesture can close from any row.
-struct DYPanelDismissGesture: ViewModifier {
-    @Environment(\.dySheetDrag) private var sheetDrag
-    var isAtTop = true
-    var allowsSwipeRight = false
-    var onClose: (() -> Void)?
-    @State private var direction: Axis?
-    @State private var startedAtTop = false
-
-    func body(content: Content) -> some View {
-        content.simultaneousGesture(DragGesture(minimumDistance: 10, coordinateSpace: .global)
-            .onChanged { value in
-                guard onClose != nil else { return }
-                if direction == nil {
-                    startedAtTop = isAtTop
-                    direction = abs(value.translation.width) > abs(value.translation.height) ? .horizontal : .vertical
-                }
-                if direction == .vertical, startedAtTop,
-                   value.translation.height > abs(value.translation.width) {
-                    sheetDrag?.update(value.translation.height)
-                }
-            }
-            .onEnded { value in
-                defer { direction = nil }
-                guard let onClose else { return }
-                let dx = value.translation.width, dy = value.translation.height
-                let right = allowsSwipeRight && direction == .horizontal && dx > abs(dy) * 1.2 &&
-                    (dx > 70 || (dx > 25 && value.predictedEndTranslation.width > 160))
-                let down = direction == .vertical && startedAtTop && dy > abs(dx) * 1.2 &&
-                    (dy > 70 || (dy > 20 && value.predictedEndTranslation.height > 150))
-                if right || down { onClose() }
-                else { sheetDrag?.finish(false) }
-            }, including: onClose == nil ? .none : .all)
-    }
-}
-
 /// 打开 / 关闭评论：面板滑动和画面缩放用同一条曲线，同时开始、同时到位
 enum DYCommentMotion {
     static let seconds = DYMotion.panelSeconds
@@ -715,13 +669,17 @@ private struct DYEdgeBottomPanel<Panel: View>: View {
 
 private struct DYEdgePanelSurface<Panel: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var dragOffset: CGFloat = 0
+    @Environment(\.dyCommentDrag) private var sharedDrag
+    @State private var ownDrag = DYCommentDrag()
     let width: CGFloat
     let height: CGFloat
     /// 评论要长时间读字，用不透明底色；分享、更多菜单仍是玻璃
     var opaque = false
     let onClose: () -> Void
     @ViewBuilder var panel: () -> Panel
+
+    /// 评论跟视频画面共用一个进度；分享、更多菜单用自己的
+    private var drag: DYCommentDrag { opaque ? sharedDrag ?? ownDrag : ownDrag }
 
     var body: some View {
         let shape = UnevenRoundedRectangle(
@@ -731,17 +689,12 @@ private struct DYEdgePanelSurface<Panel: View>: View {
             topTrailingRadius: DDTheme.sheetCornerRadius)
         VStack(spacing: 0) {
             panel()
-                .environment(\.dySheetDrag, DYSheetDragActions(update: { offset in
-                    dragOffset = min(height, max(0, offset))
-                }, finish: { shouldClose in
-                    if shouldClose { onClose() }
-                    else { withAnimation(reduceMotion ? nil : DYMotion.panel) { dragOffset = 0 } }
-                }))
+                .environment(\.dyCommentPan, opaque ? DYCommentPan(drag: drag, axis: .vertical, travel: height, commit: onClose) : nil)
         }
         .frame(width: width, height: height, alignment: .top)
         .dyPanelSurface(in: shape, opaque: opaque)
         .clipShape(shape)
-        .offset(y: dragOffset)
+        .modifier(DYDragShift(drag: drag, axis: .vertical, travel: height))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("douyin.sheet.edgeSurface")
     }
@@ -834,6 +787,7 @@ struct DYCommentPlayerLayout<Video: View>: View {
     @State private var captionItem: DYAweme?
     @State private var openedCommentsManually = false
     @State private var bookFoldComments = false
+    @State private var drag = DYCommentDrag()
     /// 沉浸：「更多」里的沉浸播放和退出键是同一个开关
     private var cleanScreen: Bool { DYImmersiveState.shared.listOn }
     var focus: DYCommentFocus? = nil
@@ -880,6 +834,11 @@ struct DYCommentPlayerLayout<Video: View>: View {
                 : nil
             let layout = DYCommentPaneMetrics(geo, isPresented: showsComments && placement == nil,
                                               allowsResident: !searchPresented && allowsComments && allowsResidentComments)
+            // 跟推荐页同一套（DYCommentStage）：侧栏评论时视频页不改排版，只位移和缩放
+            let commentPane = layout.showsPane && layout.sideBySide && !layout.resident
+            let commentWidth = geo.size.width - layout.videoSize.width
+            let panePan = commentPane ? DYCommentPan(drag: drag, axis: .horizontal, travel: layout.paneSize.width,
+                                                     commit: { showComments = false }) : nil
             ZStack(alignment: .topLeading) {
                 // 关评论时视频区往外展开，露出来的那一截不闪底色（同推荐页 DYCommentStage）
                 DYPaneBackdrop(on: layout.sideBySide && !layout.resident, url: commentItem?.cover.flatMap(URL.init(string:)))
@@ -889,18 +848,22 @@ struct DYCommentPlayerLayout<Video: View>: View {
                     .environment(\.duoInlineVideoNavigation, layout.showsPane || showsComments)
                     .environment(\.duoCleanScreen, cleanScreen)
                     .environment(\.dyCommentsOpen, showsComments || layout.showsPane)
-                    .frame(width: layout.videoSize.width, height: layout.videoSize.height)
-                    .environment(\.dyRestrictsPlaybackToPane, layout.showsPane && layout.sideBySide)
+                    .frame(width: commentPane ? geo.size.width : layout.videoSize.width, height: layout.videoSize.height)
+                    .environment(\.dyRestrictsPlaybackToPane, layout.showsPane && layout.sideBySide && !commentPane)
                     .environment(\.dyPaneWidths, DYPaneWidths(rest: geo.size.width, video: layout.videoSize.width))
                     // 侧栏评论时裁边：播放器环境光底铺满整屏，会盖住右侧评论栏（同推荐页 DYCommentStage）
-                    .modifier(DDClipIf(on: layout.showsPane && layout.sideBySide))
+                    .modifier(DDClipIf(on: layout.showsPane && layout.sideBySide && !commentPane))
+                    .modifier(DYPaneFeedShift(drag: drag))
                 if layout.showsPane, let aweme = commentItem {
-                    DYPaneContentGate(waits: !layout.resident) {
+                    DYPaneContentGate(waits: !layout.resident && !commentPane) {
                         DYCommentPanel(bridge: bridge, aweme: aweme,
-                                       onClose: layout.resident && captionItem == nil ? nil : { showComments = false },
+                                       onClose: layout.resident && captionItem == nil ? nil : {
+                                           if let panePan { panePan.close() } else { showComments = false }
+                                       },
                                        focus: focus, fillsPane: true,
                                        trailingInset: horizontalCommentStatus ? geo.safeAreaInsets.trailing : layout.trailingInset,
-                                       horizontalStatus: horizontalCommentStatus)
+                                       horizontalStatus: horizontalCommentStatus,
+                                       statusHeight: geo.safeAreaInsets.top)
                             .id(aweme.id)
                     }
                         .frame(width: layout.paneSize.width, height: layout.paneSize.height)
@@ -909,6 +872,9 @@ struct DYCommentPlayerLayout<Video: View>: View {
                             if layout.sideBySide { Color(uiColor: .separator).frame(width: 0.5) }
                         }
                         .offset(x: layout.paneOrigin.x, y: layout.paneOrigin.y)
+                        .environment(\.dyCommentPan, panePan)
+                        .modifier(DYDragShift(drag: drag, axis: .horizontal, travel: layout.paneSize.width, on: commentPane))
+                        .transition(layout.sideBySide ? .identity : .opacity)
                         .accessibilityIdentifier("douyin.list.commentPane")
                 }
             }
@@ -918,7 +884,13 @@ struct DYCommentPlayerLayout<Video: View>: View {
             .onChange(of: layout.resident && layout.sideBySide, initial: true) { _, bookFold in
                 bookFoldComments = bookFold
             }
-            .animation(!searchPresented && layout.sideBySide ? DYMotion.panel : nil, value: showComments)
+            .onChange(of: commentPane, initial: true) { was, open in
+                drag.paneChanged(open: open, width: commentWidth, animated: was != open)
+            }
+            .onChange(of: commentWidth) { _, width in
+                if commentPane { drag.paneChanged(open: true, width: width, animated: false) }
+            }
+            .onChange(of: showComments) { _, shown in if shown { drag.reopened() } }
             .animation(searchPresented ? nil : DYMotion.panel, value: layout.resident)
             .modifier(DYInlineCommentOverlay(placement: placement, bridge: bridge, aweme: commentItem,
                                              focus: focus,
@@ -934,6 +906,7 @@ struct DYCommentPlayerLayout<Video: View>: View {
                     DYCommentSheet(bridge: bridge, aweme: aweme, onClose: { showComments = false }, focus: focus)
                 }
             }
+            .environment(\.dyCommentDrag, drag)
         }
         .ignoresSafeArea(.container, edges: presentsLandscapeComments ? [.top, .horizontal]
                          : hidesCommentStatus ? .horizontal : [])
@@ -950,15 +923,6 @@ extension View {
     @ViewBuilder func dyPanelSurface<S: Shape>(in shape: S, opaque: Bool) -> some View {
         if opaque { self.background(Color.ddBackground, in: shape) }
         else { self.glassEffect(.regular, in: shape) }
-    }
-}
-
-struct DYScrollTopObserver: ViewModifier {
-    @Binding var atTop: Bool
-    @ViewBuilder func body(content: Content) -> some View {
-        content.onScrollGeometryChange(for: Bool.self) { geo in
-            geo.contentOffset.y + geo.contentInsets.top <= 1
-        } action: { _, top in atTop = top }
     }
 }
 

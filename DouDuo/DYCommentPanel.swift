@@ -10,6 +10,7 @@ import PhotosUI
 
 private struct DYHorizontalCommentCloseButton: UIViewRepresentable {
     let tint: UIColor
+    var hidden = false
     let onClose: () -> Void
 
     final class Anchor: UIView {
@@ -58,11 +59,42 @@ private struct DYHorizontalCommentCloseButton: UIViewRepresentable {
     func updateUIView(_ anchor: Anchor, context: Context) {
         anchor.onClose = onClose
         anchor.button.tintColor = tint
+        anchor.button.isHidden = hidden
         anchor.positionButton()
     }
 
     static func dismantleUIView(_ anchor: Anchor, coordinator: ()) {
         anchor.button.removeFromSuperview()
+    }
+}
+
+/// 真按钮挂在窗口上，不会跟着面板位移：面板在动的时候藏起来，由面板里同样的图标顶着
+private struct DYHorizontalCloseSlot: View {
+    let drag: DYCommentDrag?
+    let onClose: () -> Void
+    var body: some View {
+        let moving = drag?.moving ?? false
+        ZStack {
+            DYHorizontalCommentCloseButton(tint: UIColor(Color.themeTextPrimary), hidden: moving, onClose: onClose)
+            if moving {
+                Image(systemName: "xmark").font(.subheadline).imageScale(.medium)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: onClose)
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(width: 44, height: 44)
+    }
+}
+
+/// 标题栏跟状态栏一样高。面板滑进来时状态栏可能还没换成横排，停稳后再读一次
+private struct DYStatusBarHeight: ViewModifier {
+    let drag: DYCommentDrag?
+    let measured: CGFloat
+    func body(content: Content) -> some View {
+        let _ = drag?.moving
+        content.frame(minHeight: max(44, DYDuoMetrics.windowSafeTop, measured))
     }
 }
 
@@ -78,6 +110,8 @@ struct DYCommentPanel: View {
     let fillsPane: Bool
     let trailingInset: CGFloat
     let horizontalStatus: Bool
+    /// 外层量到的横排状态栏高度；给不出就填 0，用窗口的
+    let statusHeight: CGFloat
     @State private var items: [DYComment] = []
     @State private var cursor = 0
     @State private var hasMore = true
@@ -128,7 +162,7 @@ struct DYCommentPanel: View {
     @State private var diggShown: [String: Int] = [:]
     @Environment(\.dyOpenSearch) private var openSearch
     @Environment(\.dyOpenCommentAuthor) private var openCommentAuthor
-    @State private var listAtTop = true
+    @Environment(\.dyCommentPan) private var commentPan
     @State private var bottomSafeArea = DYDuoMetrics.windowBottomInset
     /// 评论区位置记忆：当前屏幕最上面那条一级评论（关掉再开时滚回这里）
     @State private var topVisibleID: String?
@@ -143,11 +177,13 @@ struct DYCommentPanel: View {
     private let replyAutoKeyboard = true
 
     init(bridge: DouyinBridge, aweme: DYAweme, onClose: (() -> Void)?, focus: DYCommentFocus? = nil,
-         fillsPane: Bool = false, trailingInset: CGFloat = 0, horizontalStatus: Bool = false) {
+         fillsPane: Bool = false, trailingInset: CGFloat = 0, horizontalStatus: Bool = false,
+         statusHeight: CGFloat = 0) {
         self.bridge = bridge; self.aweme = aweme; self.onClose = onClose
         self.fillsPane = fillsPane
         self.trailingInset = trailingInset
         self.horizontalStatus = horizontalStatus
+        self.statusHeight = statusHeight
         self.focus = focus?.awemeID == aweme.id ? focus : nil
     }
 
@@ -197,8 +233,7 @@ struct DYCommentPanel: View {
                 if horizontalStatus && !showsCaption {
                     HStack(spacing: 4) {
                         if let onClose {
-                            DYHorizontalCommentCloseButton(tint: UIColor(Color.themeTextPrimary), onClose: onClose)
-                                .frame(width: 44, height: 44)
+                            DYHorizontalCloseSlot(drag: commentPan?.drag, onClose: onClose)
                         }
                         HStack(spacing: 0) {
                             commentTitle
@@ -206,9 +241,8 @@ struct DYCommentPanel: View {
                         }
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
-                        .modifier(DYPanelDismissGesture(allowsSwipeRight: true, onClose: onClose))
                     }
-                    .frame(minHeight: max(44, DYDuoMetrics.windowSafeTop))
+                    .modifier(DYStatusBarHeight(drag: commentPan?.drag, measured: statusHeight))
                 } else {
                     ZStack(alignment: .trailing) {
                         commentTitle.frame(maxWidth: .infinity)
@@ -223,8 +257,6 @@ struct DYCommentPanel: View {
         }
         .foregroundStyle(.themeTextPrimary)
         .contentShape(Rectangle())
-        .modifier(DYPanelDismissGesture(allowsSwipeRight: true,
-                                        onClose: horizontalStatus && !showsCaption ? nil : onClose))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("douyin.comments.header")
     }
@@ -245,6 +277,8 @@ struct DYCommentPanel: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(fillsPane ? Color.ddBackground : .clear)   // 跟下面输入栏同色，不然中间有一道色差
             .clipped()
+            .contentShape(Rectangle())
+            .gesture(DYCommentPanGesture(pan: commentPan, onClose: onClose))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("douyin.comments.panel")
             .onGeometryChange(for: CGFloat.self) { geo in
@@ -300,8 +334,6 @@ struct DYCommentPanel: View {
                     .padding(.top, showsCaption ? 0 : 16)
                 }
                 .clipped()
-                .modifier(DYScrollTopObserver(atTop: $listAtTop))
-                .modifier(DYPanelDismissGesture(isAtTop: listAtTop, allowsSwipeRight: true, onClose: onClose))
                 .accessibilityIdentifier("douyin.comments.list")
                 .modifier(DYCommentTopTracker(ids: items.map(\.id), top: $topVisibleID, paused: restoringScroll))
                 .task(id: pendingRestoreID) {
@@ -321,7 +353,6 @@ struct DYCommentPanel: View {
                 guard expanded else { return }
                 restoringScroll = false
                 pendingRestoreID = nil
-                listAtTop = true
             }
             VStack(spacing: 0) {
                 Divider()

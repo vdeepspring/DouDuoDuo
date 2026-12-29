@@ -270,6 +270,7 @@ struct DYImageGallery: View {
     @Environment(\.ddCoverLevel) private var coverLevel
     @Environment(\.dyUnderPushedPage) private var underPushedPage
     @Environment(\.dyCommentVideoFrame) private var commentFrame
+    @Environment(\.dyCommentDrag) private var commentDrag
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var audio = DYGalleryAudio()
     @State private var playbackID = UUID()
@@ -319,6 +320,8 @@ struct DYImageGallery: View {
             ForEach(Array(images.enumerated()), id: \.offset) { index, s in
                 GeometryReader { g in
                 let frame = g.frame(in: .global)
+                DYDragLift(drag: isActive ? commentDrag : nil, value: \.pull) { pull in
+                DYDragLift(drag: commentDrag, value: \.side) { side in
                 ZStack {
                     CachedAsyncImage(url: URL(string: s)) { phase in
                         switch phase {
@@ -335,9 +338,13 @@ struct DYImageGallery: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 // 打开评论：图片在评论上方那一块里重新放下，长图宽图都完整
-                .padding(.top, isActive ? commentFrame.map { max(0, $0.minY - frame.minY) } ?? 0 : 0)
-                .padding(.bottom, isActive ? commentFrame.map { max(0, frame.maxY - $0.maxY) } ?? 0 : 0)
+                .padding(.top, isActive ? commentFrame.map { max(0, $0.minY - frame.minY) * (1 - pull) } ?? 0 : 0)
+                .padding(.bottom, isActive ? commentFrame.map { max(0, frame.maxY - $0.maxY) * (1 - pull) } ?? 0 : 0)
+                // 侧栏评论：左右各让出画面外的那一截
+                .padding(.horizontal, (commentDrag?.paneWidth ?? 0) / 2 * side)
                 .animation(reduceMotion ? nil : DYCommentMotion.animation, value: commentFrame != nil)
+                }
+                }
                 }
                 .tag(index)
             }

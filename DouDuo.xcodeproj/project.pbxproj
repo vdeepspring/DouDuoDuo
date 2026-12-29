@@ -233,6 +233,7 @@
 		F85B575F940150B1F53ECDD4 /* DouyinBridge+Extras.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1F899BC8ABF8886A572ED90 /* DouyinBridge+Extras.swift */; };
 		FBD2D9957CE6E54F78D0B1FD /* DouyinLiveChat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A3202317C2541C9EFEC8DBF /* DouyinLiveChat.swift */; };
 		FC1344DF487589F0A84B927B /* DYAccountSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9722C1877CAE1FD2156D2B9D /* DYAccountSnapshot.swift */; };
+		FE894B3AFC10DE5D376B18AD /* DYCommentDrag.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A76D84A19F7CE3F608D38F6 /* DYCommentDrag.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -253,6 +254,7 @@
 		08636BF6411C55BA2DE2DDEA /* DouyinBridge+Manage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DouyinBridge+Manage.swift"; sourceTree = "<group>"; };
 		08BD0E803B903F0B46636718 /* DDCommentStress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DDCommentStress.swift; sourceTree = "<group>"; };
 		0A2BF85A721093F30441E5F5 /* DYChatSnapshotCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DYChatSnapshotCache.swift; sourceTree = "<group>"; };
+		0A76D84A19F7CE3F608D38F6 /* DYCommentDrag.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DYCommentDrag.swift; sourceTree = "<group>"; };
 		0AE40E01B71513061E9C456E /* DouyinLiveAmbientBackground.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DouyinLiveAmbientBackground.swift; sourceTree = "<group>"; };
 		0C40201AD365787526792119 /* DYNavigationDock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DYNavigationDock.swift; sourceTree = "<group>"; };
 		0D5F9BC07F7BAA601E6AB9B3 /* DYMessageFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DYMessageFixture.swift; sourceTree = "<group>"; };
@@ -555,6 +557,7 @@
 				B8BEB397CA9234422527C1CA /* DYChatTextEditor.swift */,
 				EAF4B2FFB5C313A3D71F7F05 /* DYChatWebBridge.swift */,
 				115FA22F7152BD2498D80583 /* DYChatWebSender.swift */,
+				0A76D84A19F7CE3F608D38F6 /* DYCommentDrag.swift */,
 				9D8B2D816CAFB3EADC452743 /* DYCommentPanel.swift */,
 				968925023F7C6A72604D1298 /* DYCommentPending.swift */,
 				AFC1D9BDEA8CFD52E90C4CD6 /* DYCommentStage.swift */,
@@ -933,6 +936,7 @@
 				C5CEAED13FEA441AA32C65F1 /* DYChatTextEditor.swift in Sources */,
 				CCD735622AE0D66C3BE47875 /* DYChatWebBridge.swift in Sources */,
 				B7C0F2CC1569F353AB0FDAFE /* DYChatWebSender.swift in Sources */,
+				FE894B3AFC10DE5D376B18AD /* DYCommentDrag.swift in Sources */,
 				4542C785C947F51B1B8ACC4D /* DYCommentPanel.swift in Sources */,
 				792850B9EC3C8170A5D4E565 /* DYCommentPending.swift in Sources */,
 				7FB591AA7DF490884FB3A925 /* DYCommentStage.swift in Sources */,

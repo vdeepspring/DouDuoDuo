@@ -418,10 +418,14 @@ struct PlayerPage: View {
     @Environment(\.dyFullPicture) private var fullPicture
     @Environment(\.duoContentInsets) private var chromeInsets
     @Environment(\.dyCommentsOpen) private var commentsOpen
+    @Environment(\.dyCommentDrag) private var commentDrag
+    /// 侧栏评论开着时，视频页左右各有这么宽在画面外
+    private var sideInset: CGFloat { commentDrag?.edgeInset ?? 0 }
     /// 弹幕给按钮列让出的边；开着评论时按钮列已经收起，左右铺满
     private var danmakuInsets: EdgeInsets {
         guard commentsOpen || restrictsPlaybackToPane else { return chromeInsets }
-        return EdgeInsets(top: chromeInsets.top, leading: 0, bottom: restrictsPlaybackToPane ? 0 : chromeInsets.bottom, trailing: 0)
+        return EdgeInsets(top: chromeInsets.top, leading: sideInset, bottom: restrictsPlaybackToPane || sideInset > 0 ? 0 : chromeInsets.bottom,
+                          trailing: sideInset)
     }
     @Environment(\.ddCoverLevel) private var coverLevel
     let id: String
@@ -610,6 +614,8 @@ struct PlayerPage: View {
     /// 画面没被放大、不是看完整画面时才画环境光。看评论时藏起来（lightsOff）
     /// 正在看评论：环境光和封面底都关掉，画面四周纯黑。半折叠停在触控板时不算
     private var lightsOff: Bool { commentsOpen && !touchpadEngaged }
+    /// 关评论后封面底比环境光晚一点回来：先亮的话会闪一下封面的颜色，再变成环境光
+    @State private var coverDimmed = false
     private var showsAmbient: Bool { videoAspect > 0 && videoScale == 1 && !fullPicture }
     /// 用户自己暂停了才显示进度条；缓冲、切后台不算。看完整画面时一直显示
     private var showsProgress: Bool { isActive && (seeking || fullPicture || userPaused && !cleanScreen) }
@@ -679,21 +685,28 @@ struct PlayerPage: View {
                 // 侧栏评论时也铺满上下安全区（左右由外层裁剪），底部不留白边 / 黑边
                 .ignoresSafeArea(edges: restrictsPlaybackToPane ? .vertical : .all)
                 // 看完整画面、看评论时四周纯黑，只看画面本身
-                .opacity(fullPicture || lightsOff ? 0 : 1)
-                // 宽屏关侧栏评论时当场回来：右边露出的那条底（DYPaneBackdrop）一直亮着，这里慢慢亮会夹出一道黑边
-                .animation(commentReduceMotion || !lightsOff && (paneWidths?.rest ?? 0) >= DYDuoMetrics.legacyWideMin
-                           ? nil : .easeOut(duration: 0.2), value: lightsOff)
+                .opacity(fullPicture || lightsOff || coverDimmed ? 0 : 1)
+                // 开评论当场变黑，不跟着面板的动画慢慢退
+                .animation(nil, value: lightsOff)
                 .allowsHitTesting(false)
                 .accessibilityIdentifier("douyin.video.letterbox.cover")
             // 同一个画面层只改填充、缩放和位移，不重建，打开评论时不闪黑、不断播
             DYCommentLift(progress: restrictsPlaybackToPane ? 1 : 0) { pane in
-            DYCommentLift(progress: showsVideoAboveComments ? 1 : 0) { progress in
+            DYCommentLift(progress: showsVideoAboveComments ? 1 : 0) { raised in
+            // 手指往下拉评论，画面同步放大回去；往右拉侧栏，画面同步回到整宽时的大小
+            DYDragLift(drag: commentDrag, value: \.pull) { pull in
+            DYDragLift(drag: commentDrag, value: \.side) { side in
             GeometryReader { outer in
+                let progress = raised * (1 - pull)
                 let lifted = progress > 0
+                let sided = side > 0 && !lifted
                 // 侧栏评论开合途中按完整画面画、自己缩放，到位再换成铺满（见 DYVideoFit.paneScale）
                 let sliding = pane > 0 && pane < 1 && !lifted
-                let fills = fillWidth && !lifted && !sliding
-                let slide = sliding ? paneScale(outer.size, progress: pane) : 1
+                let fills = fillWidth && !lifted && !sliding && !sided
+                let slide = sided ? DYVideoFit.paneLift(height: outer.size.height, rest: outer.size.width,
+                                                        pane: outer.size.width - (commentDrag?.paneWidth ?? 0),
+                                                        videoAspect: videoAspect, fillWidth: fillWidth, progress: side)
+                    : sliding ? paneScale(outer.size, progress: pane) : 1
                 let lift = lifted
                     ? DYVideoFit.commentLift(viewport: outer.frame(in: .global),
                                              fitted: DYVideoFit.contentSize(container: outer.size, videoAspect: videoAspect, fillWidth: false),
@@ -713,9 +726,15 @@ struct PlayerPage: View {
                 .offset(x: lift.offset.width, y: lift.offset.height)
             }
             }
+            }
+            }
             .animation(commentReduceMotion ? nil : DYCommentMotion.animation, value: showsVideoAboveComments)
             }
             .animation(DYMotion.panel, value: restrictsPlaybackToPane)
+            .onChange(of: lightsOff, initial: true) { _, off in
+                if off { coverDimmed = true }
+                else if coverDimmed { withAnimation(commentReduceMotion ? nil : .easeOut(duration: 0.2).delay(0.12)) { coverDimmed = false } }
+            }
             .onChange(of: commentVideoFrame) { _, frame in if let frame { lastCommentFrame = frame } }
             .onChange(of: restrictsPlaybackToPane ? paneWidths?.video : nil, initial: true) { _, width in
                 if let width { lastPaneWidth = width }
@@ -793,7 +812,7 @@ struct PlayerPage: View {
                 }
             }
             // Duo 上 66pt 正好在顶栏下面；其他手机的顶栏让到了安全区下沿，角标跟着往下让
-            .padding(.leading, 14)
+            .padding(.leading, 14 + sideInset)
             .padding(.top, DYDuoMetrics.isDuoHardware ? 66 * ui : DYDuoMetrics.windowSafeTop + 56)
             .animation(commentReduceMotion ? nil : .easeOut(duration: 0.18), value: offlineBadgeVisible)
         }
@@ -809,6 +828,7 @@ struct PlayerPage: View {
                     .accessibilityValue("\(Int(cur.isFinite ? cur : 0)) / \(Int(duration.isFinite ? duration : 0)) 秒")
                     .accessibilityIdentifier("douyin.progress")
                     .padding(chromeInsets)
+                    .padding(.horizontal, sideInset)
                     .padding(.bottom, DYDuoMetrics.mediaBottomPadding(bottomInset))
                 }
                 .transition(.opacity)

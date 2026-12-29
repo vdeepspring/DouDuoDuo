@@ -7,7 +7,7 @@ import SwiftUI
 /// - Duo 外屏 / 内屏竖拿：横屏视频移到顶部，评论在下（DYInlineCommentOverlay）
 /// - 平放 / 外屏：够宽时评论从右侧滑出（视频缩窄），窄屏走贴边底部面板（dyBottomSheet）
 /// - 半折叠：视频缩到一多半，另一半常驻评论（宽>高→左右分；高>宽→上下分）
-/// - 横屏右划 / 下拉关闭：评论面板自带（DYPanelDismissGesture）
+/// - 右划 / 下拉关闭：评论面板自带，逐帧跟手（DYCommentDrag）
 ///
 /// 维护规矩：评论「怎么摆」只改这里。各界面只负责菜单（评论盖住视频时自己把菜单收起）。
 struct DYCommentStage<Feed: View, Author: View>: View {
@@ -42,6 +42,7 @@ struct DYCommentStage<Feed: View, Author: View>: View {
 
     /// 半折叠下半屏：评论 4 秒没人碰 → 触控板
     @State private var padShown = false
+    @State private var drag = DYCommentDrag()
     @State private var padTimer: Task<Void, Never>?
     @State private var keyboardUp = false
     /// 最后一次碰评论区的时刻（不存「按着」开关，见 DYTouchSniffer）
@@ -60,6 +61,11 @@ struct DYCommentStage<Feed: View, Author: View>: View {
                                           paneFraction: showsAuthorPane ? authorPaneFraction : nil,
                                           keepsSideBySide: showsAuthorPane && (authorPane?.workOpen ?? false))
         let w = geo.size.width, h = geo.size.height
+        // 内屏侧栏评论：视频页不改排版，只位移和缩放，手指拖到哪就停在哪
+        let commentPane = layout.showsPane && layout.sideBySide && !layout.resident && !showsAuthorPane
+        let commentWidth = w - layout.videoSize.width
+        let panePan = commentPane ? DYCommentPan(drag: drag, axis: .horizontal, travel: layout.paneSize.width,
+                                                 commit: { showComments = false }) : nil
         // 只在竖屏半折叠（上视频下评论）且下半屏是评论时；书本式左右分、作者页、直播都不变
         let padLayout = layout.resident && layout.showsPane && !layout.sideBySide && !showsAuthorPane && !authorOpen
         // 刷到直播间（aweme == nil 且有 onLiveTap）：没有评论，直接是触控板，不能让下半屏黑着卡住
@@ -71,20 +77,23 @@ struct DYCommentStage<Feed: View, Author: View>: View {
             DYPaneBackdrop(on: layout.sideBySide && !layout.resident, url: aweme?.cover.flatMap(URL.init(string:)))
             feed()
                 .environment(\.dyTouchpadEngaged, padActive)
-                .frame(width: layout.videoSize.width, height: layout.videoSize.height, alignment: .topLeading)
-                .environment(\.dyRestrictsPlaybackToPane, layout.showsPane && layout.sideBySide)
+                .frame(width: commentPane ? w : layout.videoSize.width, height: layout.videoSize.height, alignment: .topLeading)
+                .environment(\.dyRestrictsPlaybackToPane, layout.showsPane && layout.sideBySide && !commentPane)
                 .environment(\.dyPaneWidths, DYPaneWidths(rest: w, video: layout.videoSize.width))
                 // 侧栏评论时视频区要裁边：播放器的黑边填充底会铺满整屏宽，盖住右侧评论栏
-                .modifier(DDClipIf(on: layout.showsPane && layout.sideBySide))
+                .modifier(DDClipIf(on: layout.showsPane && layout.sideBySide && !commentPane))
+                .modifier(DYPaneFeedShift(drag: drag))
             if layout.showsPane {
                 Group {
                     if showsAuthorPane {
                         author()
                             .padding(.trailing, layout.trailingInset)
                     } else if let cur = aweme {
-                        DYPaneContentGate(waits: !layout.resident) {
+                        DYPaneContentGate(waits: !layout.resident && !commentPane) {
                             DYCommentPanel(bridge: bridge, aweme: cur,
-                                           onClose: layout.resident && !showsCaption ? nil : { showComments = false },
+                                           onClose: layout.resident && !showsCaption ? nil : {
+                                               if let panePan { panePan.close() } else { showComments = false }
+                                           },
                                            fillsPane: true,
                                            trailingInset: horizontalCommentStatus ? geo.safeAreaInsets.trailing : layout.trailingInset,
                                            horizontalStatus: horizontalCommentStatus)
@@ -119,9 +128,9 @@ struct DYCommentStage<Feed: View, Author: View>: View {
                 }
                 .padding(.leading, layout.paneOrigin.x)
                 .padding(.top, layout.paneOrigin.y)
-                // 自改：侧栏评论直接出现 / 消失。原来是默认的淡入淡出，半透明的面板底下透出还没缩回去的视频，
-                // 真机录屏里像一块模糊画面压在评论栏上。⚠️ 不能用 .move 滑入：横向关闭按钮（DYHorizontalCommentCloseButton）
-                // 挂在窗口上、只在布局时按当时位置摆一次，面板从屏幕外滑进来时按钮会留在屏幕外，点不到也看不见
+                .environment(\.dyCommentPan, panePan)
+                .modifier(DYDragShift(drag: drag, axis: .horizontal, travel: layout.paneSize.width, on: commentPane))
+                // 侧栏评论的滑入滑出由上面的位移负责，这里不能再淡入淡出：半透明的面板底下会透出视频
                 .transition(showsAuthorPane && authorPaneSlides ? .move(edge: .trailing)
                             : layout.sideBySide ? .identity : .opacity)
             }
@@ -139,6 +148,13 @@ struct DYCommentStage<Feed: View, Author: View>: View {
                     .accessibilityIdentifier("douyin.touchpad.rail")
             }
         }
+        .onChange(of: commentPane, initial: true) { was, open in
+            drag.paneChanged(open: open, width: commentWidth, animated: was != open)
+        }
+        .onChange(of: commentWidth) { _, width in
+            if commentPane { drag.paneChanged(open: true, width: width, animated: false) }
+        }
+        .onChange(of: showComments) { _, shown in if shown { drag.reopened() } }
         .onChange(of: layout.resident, initial: true) { _, resident in
             onLayout(resident, layout.resident && layout.sideBySide)
         }
@@ -166,7 +182,6 @@ struct DYCommentStage<Feed: View, Author: View>: View {
         }
         .background(Color.black.ignoresSafeArea())
         .animation(showSearch ? nil : DYMotion.panel, value: layout.resident)
-        .animation(!showSearch && layout.sideBySide ? DYMotion.panel : nil, value: showComments)
         .animation(showSearch ? nil : DYMotion.panel, value: authorPane?.id)
         .modifier(DYInlineCommentOverlay(placement: placement, bridge: bridge, aweme: aweme,
                                          sheetVideoFrame: DYInlineCommentPlacement.sheetVideoFrame(
@@ -181,6 +196,7 @@ struct DYCommentStage<Feed: View, Author: View>: View {
                 DYCommentSheet(bridge: bridge, aweme: cur, onClose: { showComments = false })
             }
         }
+        .environment(\.dyCommentDrag, drag)
     }
 }
 
