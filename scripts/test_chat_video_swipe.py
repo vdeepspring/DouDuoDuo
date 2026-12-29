@@ -26,7 +26,7 @@ assert "var items: [DYAweme] = []" in messages and "var start: Int = 0" in messa
 assert "nativeChat.sharedWorkCards" in messages, "打开时以会话卡片建列表"
 assert "items[i] = item" in messages and "DYMessagePlay(item: item, items: items, start: i)" in messages, "被点的条用完整详情替换并定位"
 assert "if p.items.isEmpty" in messages, "拿不到会话列表时退回单条播放"
-assert "DYChatWorkPlayer(bridge: bridge, play: p, chat: nativeChat)" in messages
+assert "DYChatWorkPlayer(bridge: bridge, play: p, chat: nativeChat, onClose: close)" in messages
 
 player = messages.split("struct DYChatWorkPlayer: View")[1].split("extension DYMessagesScreen")[0]
 assert "loadOlder: { await loadOlderCards() }" in player

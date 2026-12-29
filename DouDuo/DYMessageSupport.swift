@@ -19,7 +19,10 @@ struct DYChatWorkPlayer: View {
     @State private var resolved: Set<String>
     @State private var failed: Set<String> = []
 
-    init(bridge: DouyinBridge, play: DYMessagePlay, chat: DYNativeChatModel) {
+    let onClose: () -> Void
+
+    init(bridge: DouyinBridge, play: DYMessagePlay, chat: DYNativeChatModel, onClose: @escaping () -> Void) {
+        self.onClose = onClose
         self.bridge = bridge
         self.play = play
         self.chat = chat
@@ -31,7 +34,7 @@ struct DYChatWorkPlayer: View {
         ZStack(alignment: .top) {
             DYListPlayer(bridge: bridge, title: "聊天视频", playback: playback,
                          loadOlder: { await loadOlderCards() },
-                         onAuthor: { _ in }, hardStopOnDismiss: true, presentsAuthor: true)
+                         onAuthor: { _ in }, hardStopOnDismiss: true, presentsAuthor: true, onClose: onClose)
             // 解析不出来的那条是一片黑，提示一直留着，不是闪两秒就没
             if let id = playback.currentID, failed.contains(id) {
                 Label("视频不可用", systemImage: "video.slash")

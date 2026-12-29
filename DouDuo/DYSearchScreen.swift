@@ -13,6 +13,7 @@ struct DYSearchScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var state: DYSearchSession
     @State private var open: DYListTarget?
+    @State private var zoom = DYZoomAnchors()
 
     init(bridge: DouyinBridge, onAuthor: @escaping (DYAweme) -> Void, initialQuery: String = "",
          session: DYSearchSession? = nil, onClose: (() -> Void)? = nil) {
@@ -40,6 +41,12 @@ struct DYSearchScreen: View {
         }
         // 左缘右滑返回；Duo 内屏左右分栏时搜索在右半屏，左缘是分界线，不挂
         .dyEdgeBack(enabled: !edgeIsSplitDivider) { if let onClose { onClose() } else { dismiss() } }
+        // 挂在 NavigationStack 外面：播放器会藏标题栏，挂里面藏掉的是搜索页的，返回时返回键晚一步冒出来、内容往下跳
+        .dySlideCover(item: $open, slidesFirst: .black, zoom: DYSlideZoom(anchors: zoom) { open?.playback.currentID },
+                      onDismiss: { state.presentsVideo = false }) { t, close in
+            DYListPlayer(bridge: bridge, title: t.title, playback: t.playback,
+                         loadMore: t.model.map { m in { await m.loadMore() } }, onAuthor: onAuthor, presentsAuthor: true, onClose: close)
+        }
     }
 
     private var searchContent: some View {
@@ -174,10 +181,6 @@ struct DYSearchScreen: View {
             guard !Task.isCancelled else { return }
             state.suggestions = result
         }
-        .fullScreenCover(item: $open, onDismiss: { state.presentsVideo = false }) { t in
-            DYListPlayer(bridge: bridge, title: t.title, playback: t.playback,
-                         loadMore: t.model.map { m in { await m.loadMore() } }, onAuthor: onAuthor, presentsAuthor: true)
-        }
     }
 
     private var tabs: [DYSearchTab] {
@@ -200,7 +203,7 @@ struct DYSearchScreen: View {
             }
         case .video:
             if let model = state.videos {
-                DYSearchResults(model: model, onOpen: { i in openVideo(model, i) })
+                DYSearchResults(model: model, zoom: zoom, onOpen: { i in openVideo(model, i) })
             }
         case .user:
             if let pager = state.users {
@@ -225,7 +228,7 @@ struct DYSearchScreen: View {
                     .accessibilityIdentifier("douyin.search.general.user")
                 Divider().opacity(0.3)
             }
-            DYSearchResults(model: model, onOpen: { i in openVideo(model, i) })
+            DYSearchResults(model: model, zoom: zoom, onOpen: { i in openVideo(model, i) })
         }
     }
 
@@ -372,10 +375,11 @@ enum DYSearchAuthorStub {
 
 private struct DYSearchResults: View {
     @ObservedObject var model: DYPagedModel
+    let zoom: DYZoomAnchors
     let onOpen: (Int) -> Void
     var body: some View {
         DYGrid(items: model.items, hasMore: model.hasMore, loading: model.loading, error: model.error,
-               onLoadMore: { Task { await model.loadMore() } }, onOpen: onOpen, loadOnlyOnUserScroll: true)
+               onLoadMore: { Task { await model.loadMore() } }, onOpen: onOpen, loadOnlyOnUserScroll: true, zoom: zoom)
     }
 }
 

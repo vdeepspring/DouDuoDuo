@@ -28,6 +28,8 @@ struct DYMineScreen: View {
     @State private var likeResyncTask: Task<Void, Never>?
     @State private var open: DYListTarget?
     @State private var relations: DYRelationsTarget?
+    /// 点开的收藏夹 / 合集
+    @State private var openList: DYVideoListTarget?
     @State private var manageMsg: String?
     @State private var confirmClearHistory = false
     @State private var clearingHistory = false
@@ -93,6 +95,17 @@ struct DYMineScreen: View {
                         }
                     }
                 }
+        }
+        // 点开的页都挂在上面的 NavigationStack 外面：挂里面的话，它们的标题栏设置会落到「我的」头上（见 DYVideoListTarget）
+        .dySlideCover(item: $open, slidesFirst: .black, zoom: DYSlideZoom(anchors: zoom) { open?.playback.currentID }) { t, close in
+            DYListPlayer(bridge: bridge, title: t.title, playback: t.playback,
+                         loadMore: t.model.map { m in { await m.loadMore() } }, onAuthor: onAuthor, presentsAuthor: true, onClose: close)
+        }
+        .dySlideCover(item: $relations) { t, close in
+            DYRelationsScreen(bridge: bridge, kind: t.kind, uid: t.user.uid, secUid: t.user.secUid, manageFollowers: true, onClose: close)
+        }
+        .dySlideCover(item: $openList) { t, close in
+            DYPagedVideoScreen(bridge: bridge, title: t.title, onAuthor: onAuthor, onClose: close, fetch: t.fetch)
         }
         .onReceive(NotificationCenter.default.publisher(for: .dyOpenAccounts)) { _ in if embedded { showAccounts = true } }
         .sheet(isPresented: $showAccounts) {
@@ -302,13 +315,6 @@ struct DYMineScreen: View {
             Button("清空", role: .destructive) { Task { await clearHistory() } }
             Button("取消", role: .cancel) {}
         } message: { Text("清空后找不回来。") }
-        .dySlideCover(item: $open, slidesFirst: .black, zoom: DYSlideZoom(anchors: zoom) { open?.playback.currentID }) { t, close in
-            DYListPlayer(bridge: bridge, title: t.title, playback: t.playback,
-                         loadMore: t.model.map { m in { await m.loadMore() } }, onAuthor: onAuthor, presentsAuthor: true, onClose: close)
-        }
-        .fullScreenCover(item: $relations) { t in
-            DYRelationsScreen(bridge: bridge, kind: t.kind, uid: t.user.uid, secUid: t.user.secUid, manageFollowers: true)
-        }
         .fullScreenCover(isPresented: $showUpload, onDismiss: {
             // 发完回来：作品数和「作品」栏重拉（抖音转码审核要一会儿，刚发的可能稍后才出现）
             Task {
@@ -365,10 +371,10 @@ struct DYMineScreen: View {
         if kind == .collect && collectSub != .video {
             Group {
                 switch collectSub {
-                case .folders: DYCollectsFoldersScreen(bridge: bridge, reload: libraryReload, onAuthor: onAuthor)
+                case .folders: DYCollectsFoldersScreen(bridge: bridge, reload: libraryReload) { openList = $0 }
                 case .music: DYCollectedMusicScreen(bridge: bridge, reload: libraryReload)
-                case .mix: DYCollectedMixesScreen(bridge: bridge, reload: libraryReload, onAuthor: onAuthor)
-                case .series: DYCollectedMixesScreen(bridge: bridge, reload: libraryReload, onAuthor: onAuthor, series: true)
+                case .mix: DYCollectedMixesScreen(bridge: bridge, reload: libraryReload) { openList = $0 }
+                case .series: DYCollectedMixesScreen(bridge: bridge, reload: libraryReload, series: true) { openList = $0 }
                 case .video: EmptyView()
                 }
             }
@@ -726,13 +732,13 @@ struct DYUserHeader<Trailing: View>: View {
                             .redacted(reason: pending ? .placeholder : [])
                     }
                 }
+                .modifier(DYProfileHalo())
                 Spacer(minLength: 0)
                 trailing
             }
             // 窄栏（内屏右侧 1/3 作者栏）放不下一行时先收间距，再拆两行；数字和字不许断行
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 16) { followersFollowing; likesWorks }
-                .modifier(DYProfileHalo())
                 HStack(spacing: 8) { followersFollowing; likesWorks }
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 12) { followersFollowing }
@@ -740,17 +746,17 @@ struct DYUserHeader<Trailing: View>: View {
                 }
             }
             .redacted(reason: pending ? .placeholder : [])
+            .modifier(DYProfileHalo())
             if !user.signature.isEmpty {
                 Text(user.signature).font(.footnote).foregroundStyle(Color.primary.opacity(0.9)).lineLimit(3)
                     .redacted(reason: pending ? .placeholder : [])
+                    .modifier(DYProfileHalo())
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-            .modifier(DYProfileHalo())
     }
 
     private var name: some View {
-                    .modifier(DYProfileHalo())
         Text(user.name).font(.title2.weight(.bold)).foregroundStyle(Color.primary)
             .lineLimit(2).minimumScaleFactor(0.7)
     }

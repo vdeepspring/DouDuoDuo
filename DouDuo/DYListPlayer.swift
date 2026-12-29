@@ -120,10 +120,11 @@ struct DYListPlayer: View {
 
     init(bridge: DouyinBridge, title: String, items: [DYAweme], start: Int,
          loadMore: (() async -> [DYAweme])? = nil, onAuthor: @escaping (DYAweme) -> Void,
-         commentFocus: DYCommentFocus? = nil, hardStopOnDismiss: Bool = false, presentsAuthor: Bool = false) {
+         commentFocus: DYCommentFocus? = nil, hardStopOnDismiss: Bool = false, presentsAuthor: Bool = false,
+         onClose: (() -> Void)? = nil) {
         self.init(bridge: bridge, title: title, playback: DYListPlayback(items: items, start: start),
                   loadMore: loadMore, onAuthor: onAuthor, commentFocus: commentFocus,
-                  hardStopOnDismiss: hardStopOnDismiss, presentsAuthor: presentsAuthor)
+                  hardStopOnDismiss: hardStopOnDismiss, presentsAuthor: presentsAuthor, onClose: onClose)
     }
 
     init(bridge: DouyinBridge, title: String, playback: DYListPlayback,

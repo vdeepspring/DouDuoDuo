@@ -38,7 +38,9 @@ enum DYMessageFixture {
                      cid: type == 31 ? "c\(i)" : nil)
         }
         let items = (1...10).map { $0 % 2 == 0 ? notice($0, 41, "赞了你的作品", "") : notice($0, 31, "评论了你的作品", "拍得真好，这是一条用来检查换行的评论。") }
-        for g in [700, 2, 3, 401, 961] { cache.store(DYCachedNoticePage(items: g == 961 ? [] : items, maxTime: 0, hasMore: false), group: g) }
+        let fan = DYNotice(id: "fan", type: 33, time: Date().timeIntervalSince1970, name: "新粉丝", avatar: nil, action: "关注了你", detail: "", cover: nil,
+                           awemeID: nil, author: .init(name: "新粉丝", avatar: nil, secUid: "sec-fan"), hasRead: true, cid: nil)
+        for g in [700, 2, 3, 401, 961] { cache.store(DYCachedNoticePage(items: g == 961 ? [] : g == 401 ? [fan] + items : items, maxTime: 0, hasMore: false), group: g) }
     }
     /// 长会话：本地缓存停在几天前，最新一页跟缓存之间有空档，往上还能翻。用来查「点进去停在中间日期」
     static var history: Bool { enabled && ProcessInfo.processInfo.environment["DOUDUO_MESSAGE_HISTORY"] == "1" }

@@ -117,14 +117,14 @@ struct DYMessagesScreen: View {
             onLogin?()
         }) { DYAppLoginScreen() }
         .dyPhotoViewer($photo)
-        .fullScreenCover(item: $videoPlay) { p in
+        .dySlideCover(item: $videoPlay, slidesFirst: .black) { p, close in
             // 信息里点开的分享视频：一关掉就把它的声音彻底收掉（见 DYListPlayer.hardStopOnDismiss）
             if p.items.isEmpty {
                 DYListPlayer(bridge: bridge, title: p.item.desc.isEmpty ? "视频" : p.item.desc,
                              items: [p.item], start: 0, onAuthor: { _ in }, hardStopOnDismiss: true,
-                             presentsAuthor: true)
+                             presentsAuthor: true, onClose: close)
             } else {
-                DYChatWorkPlayer(bridge: bridge, play: p, chat: nativeChat)
+                DYChatWorkPlayer(bridge: bridge, play: p, chat: nativeChat, onClose: close)
             }
         }
         .dySlideCover(item: $chatAuthor) { author, close in
@@ -385,7 +385,8 @@ struct DYMessagesScreen: View {
                         switch page {
                         case .notices:
                             DYNoticeCenterScreen(bridge: bridge, counts: counts, onWeb: onWeb,
-                                                 onViewedGroup: { viewedGroups.insert($0) })
+                                                 onViewedGroup: { viewedGroups.insert($0) },
+                                                 onAuthor: { chatAuthor = $0 })
                         case .strangers:
                             DYStrangerListScreen(
                                 onOpen: { row in

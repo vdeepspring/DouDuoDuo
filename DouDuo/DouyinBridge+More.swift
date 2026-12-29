@@ -198,6 +198,10 @@ extension DouyinBridge {
     /// 点消息进视频。GET，可测。
     /// 签名页的详情接口回空包（常见于页面被安全验证拦住）时，改用原生引擎再取一次。
     func awemeDetail(_ id: String) async throws -> DYAweme {
+        #if DEBUG
+        // 假会话里的作品编号是假的：DOUDUO_VIDEO_ID 指到一条真的，才能走一遍「点开 → 播放 → 返回」
+        let id = DYMessageFixture.enabled ? ProcessInfo.processInfo.environment["DOUDUO_VIDEO_ID"] ?? id : id
+        #endif
         let d = try await call(Self.detailJS, args: ["id": id], attempts: 1)
         do {
             return try parseDetail(d, id: id)

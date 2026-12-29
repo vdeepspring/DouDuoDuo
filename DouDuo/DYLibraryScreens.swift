@@ -120,23 +120,38 @@ private struct DYPagerFooter: View {
 
 // MARK: - 收藏夹
 
+/// 点开的收藏夹 / 合集。由「我的」在标题栏外面弹：在里面弹的话，新页的标题和返回键会跑到「我的」的标题栏上
+struct DYVideoListTarget: Identifiable {
+    let id: String
+    let title: String
+    let fetch: (String) async throws -> (items: [DYAweme], cursor: String, hasMore: Bool)
+}
+
 struct DYCollectsFoldersScreen: View {
+    #if DEBUG
+    /// 跟作品夹具同一个开关：没登录也能走一遍「收藏夹 → 视频 → 返回」
+    private static let fixture = ProcessInfo.processInfo.environment["DOUDUO_GRID_FIXTURE"] == "1"
+    #endif
     let bridge: DouyinBridge
-    let onAuthor: (DYAweme) -> Void
+    let onOpen: (DYVideoListTarget) -> Void
     @StateObject private var pager: DYSimplePager<DYCollectsFolder>
     @State private var editing: DYFolderEdit?
     @State private var deleting: DYCollectsFolder?
     @State private var message: String?
-    @State private var open: DYCollectsFolder?
 
     /// 「我的」下拉刷新时加一
     let reload: Int
 
-    init(bridge: DouyinBridge, reload: Int, onAuthor: @escaping (DYAweme) -> Void) {
+    init(bridge: DouyinBridge, reload: Int, onOpen: @escaping (DYVideoListTarget) -> Void) {
         self.bridge = bridge
-        self.onAuthor = onAuthor
+        self.onOpen = onOpen
         self.reload = reload
-        _pager = StateObject(wrappedValue: DYSimplePager { cur in try await bridge.collectsFolders(cursor: cur) })
+        _pager = StateObject(wrappedValue: DYSimplePager { cur in
+            #if DEBUG
+            if Self.fixture { return ([DYCollectsFolder(id: "fixture", name: "测试收藏夹", cover: nil, total: 3)], "0", false) }
+            #endif
+            return try await bridge.collectsFolders(cursor: cur)
+        })
     }
 
     var body: some View {
@@ -150,7 +165,14 @@ struct DYCollectsFoldersScreen: View {
                 .accessibilityIdentifier("douyin.folders.new")
                 .modifier(DYLibraryRow(line: false))
                 ForEach(pager.items) { f in
-                    Button { open = f } label: { folderRow(f).modifier(DYLibraryRow()) }
+                    Button {
+                        onOpen(DYVideoListTarget(id: f.id, title: f.name) { cur in
+                            #if DEBUG
+                            if Self.fixture { return (DYFeedModel.hashtagFixtures, "0", false) }
+                            #endif
+                            return try await bridge.collectsVideos(f.id, cursor: cur)
+                        })
+                    } label: { folderRow(f).modifier(DYLibraryRow()) }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("douyin.folders.row")
                         .swipeActions {
@@ -178,11 +200,6 @@ struct DYCollectsFoldersScreen: View {
                 Button("删除", role: .destructive) { if let f = deleting { Task { await remove(f) } } }
                 Button("取消", role: .cancel) {}
             } message: { Text("收藏夹里的视频仍保留在「收藏」里。") }
-            .fullScreenCover(item: $open) { f in
-                DYPagedVideoScreen(bridge: bridge, title: f.name, onAuthor: onAuthor) { cur in
-                    try await bridge.collectsVideos(f.id, cursor: cur)
-                }
-            }
     }
 
     private func folderRow(_ f: DYCollectsFolder) -> some View {
@@ -333,21 +350,20 @@ struct DYCollectsFolderPicker: View {
 
 struct DYCollectedMixesScreen: View {
     let bridge: DouyinBridge
-    let onAuthor: (DYAweme) -> Void
+    let onOpen: (DYVideoListTarget) -> Void
     /// true = 收藏的短剧（series/*），false = 收藏的合集（mix/*）；两者网页版字段同形
     let series: Bool
     /// 「我的」下拉刷新时加一
     let reload: Int
     @StateObject private var pager: DYSimplePager<DYMixInfo>
-    @State private var open: DYMixInfo?
     @State private var managing = false
     @State private var picked: Set<String> = []
     @State private var message: String?
     @State private var confirm = false
 
-    init(bridge: DouyinBridge, reload: Int, onAuthor: @escaping (DYAweme) -> Void, series: Bool = false) {
+    init(bridge: DouyinBridge, reload: Int, series: Bool = false, onOpen: @escaping (DYVideoListTarget) -> Void) {
         self.bridge = bridge
-        self.onAuthor = onAuthor
+        self.onOpen = onOpen
         self.series = series
         self.reload = reload
         _pager = StateObject(wrappedValue: DYSimplePager { cur in
@@ -373,7 +389,11 @@ struct DYCollectedMixesScreen: View {
                 ForEach(pager.items) { m in
                     Button {
                         if managing { if picked.contains(m.id) { picked.remove(m.id) } else { picked.insert(m.id) } }
-                        else { open = m }
+                        else {
+                            onOpen(DYVideoListTarget(id: m.id, title: m.name) { cur in
+                                series ? try await bridge.seriesVideos(m.id, cursor: cur) : try await bridge.mixVideos(m.id, cursor: cur)
+                            })
+                        }
                     } label: {
                         HStack(spacing: 12) {
                             if managing {
@@ -412,11 +432,6 @@ struct DYCollectedMixesScreen: View {
                 Button("再想想", role: .cancel) {}
             }
             .task { if pager.items.isEmpty { await pager.more() } }
-            .fullScreenCover(item: $open) { m in
-                DYPagedVideoScreen(bridge: bridge, title: m.name, onAuthor: onAuthor) { cur in
-                    series ? try await bridge.seriesVideos(m.id, cursor: cur) : try await bridge.mixVideos(m.id, cursor: cur)
-                }
-            }
     }
 
     private func uncollect() async {
@@ -500,15 +515,17 @@ struct DYPagedVideoScreen: View {
     let bridge: DouyinBridge
     let title: String
     let onAuthor: (DYAweme) -> Void
-    @Environment(\.dismiss) private var dismiss
+    let onClose: () -> Void
     @StateObject private var model: DYPagedModel
     @State private var open: DYListTarget?
+    @State private var zoom = DYZoomAnchors()
 
-    init(bridge: DouyinBridge, title: String, onAuthor: @escaping (DYAweme) -> Void,
+    init(bridge: DouyinBridge, title: String, onAuthor: @escaping (DYAweme) -> Void, onClose: @escaping () -> Void,
          fetch: @escaping (String) async throws -> (items: [DYAweme], cursor: String, hasMore: Bool)) {
         self.bridge = bridge
         self.title = title
         self.onAuthor = onAuthor
+        self.onClose = onClose
         _model = StateObject(wrappedValue: DYPagedModel(fetch: fetch))
     }
 
@@ -517,16 +534,16 @@ struct DYPagedVideoScreen: View {
             DYGrid(items: model.items, hasMore: model.hasMore, loading: model.loading, error: model.error,
                    onLoadMore: { Task { await model.loadMore() } },
                    onOpen: { i in open = DYListTarget(title: title, items: model.items, start: i, model: model) },
-                   onRefresh: { await model.refresh() })
+                   onRefresh: { await model.refresh() }, zoom: zoom)
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("返回", systemImage: "chevron.backward") { dismiss() } } }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("返回", systemImage: "chevron.backward", action: onClose) } }
                 .background(Color.ddBackground.ignoresSafeArea())
         }
         .task { if model.items.isEmpty { await model.loadMore() } }
-        .fullScreenCover(item: $open) { t in
+        .dySlideCover(item: $open, slidesFirst: .black, zoom: DYSlideZoom(anchors: zoom) { open?.playback.currentID }) { t, close in
             DYListPlayer(bridge: bridge, title: t.title, playback: t.playback,
-                         loadMore: t.model.map { m in { await m.loadMore() } }, onAuthor: onAuthor, presentsAuthor: true)
+                         loadMore: t.model.map { m in { await m.loadMore() } }, onAuthor: onAuthor, presentsAuthor: true, onClose: close)
         }
     }
 }

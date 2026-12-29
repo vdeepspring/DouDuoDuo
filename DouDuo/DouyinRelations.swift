@@ -169,7 +169,13 @@ struct DYRelationsScreen: View {
     @State private var removeBusy = false
     @State private var removeMsg: String?
 
-    init(bridge: DouyinBridge, kind: DYRelationKind, uid: String, secUid: String, manageFollowers: Bool = false) {
+    /// 滑进来的由外面给关闭动作，左缘返回也归外面做（跟手）
+    private let onClose: (() -> Void)?
+    private func close() { if let onClose { onClose() } else { dismiss() } }
+
+    init(bridge: DouyinBridge, kind: DYRelationKind, uid: String, secUid: String, manageFollowers: Bool = false,
+         onClose: (() -> Void)? = nil) {
+        self.onClose = onClose
         self.bridge = bridge; self.kind = kind; self.uid = uid; self.secUid = secUid
         self.manageFollowers = manageFollowers && kind == .followers
         _model = StateObject(wrappedValue: DYRelationModel { cur in
@@ -209,7 +215,7 @@ struct DYRelationsScreen: View {
                 }
             }
             // 只挂在列表上：整页都挂的话，左缘那条感应带会压住返回键的左半边
-            .dyEdgeBack { dismiss() }
+            .dyEdgeBack(enabled: onClose == nil) { close() }
             .background(Color.ddBackground.ignoresSafeArea())
             // 有总数时显示「已加载 / 总数」，否则显示已加载条数
             .navigationTitle(model.total > model.items.count ? "\(kind.title)（\(model.items.count)/\(model.total)）"
@@ -217,7 +223,7 @@ struct DYRelationsScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("返回", systemImage: "chevron.backward") { dismiss() }
+                    Button("返回", systemImage: "chevron.backward", action: close)
                         .accessibilityIdentifier("douyin.relations.back")
                 }
             }

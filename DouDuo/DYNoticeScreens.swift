@@ -10,6 +10,8 @@ struct DYNoticeCenterScreen: View {
     let counts: [Int: Int]
     let onWeb: (URL) -> Void
     let onViewedGroup: (Int) -> Void
+    /// 开作者主页。由信息页在标题栏外面弹，不然主页的返回键会跑到这一页的标题栏上
+    let onAuthor: (DYAweme.Author) -> Void
     @Environment(\.colorScheme) private var scheme
     @State private var route: DYMsgRoute = .interactive
     @State private var landed = false
@@ -17,7 +19,7 @@ struct DYNoticeCenterScreen: View {
     private func unread(_ r: DYMsgRoute) -> Int { r.readGroups.reduce(0) { $0 + (counts[$1] ?? 0) } }
 
     var body: some View {
-        DYNoticeListScreen(bridge: bridge, route: route, onWeb: onWeb, onViewedGroup: onViewedGroup)
+        DYNoticeListScreen(bridge: bridge, route: route, onWeb: onWeb, onViewedGroup: onViewedGroup, onAuthor: onAuthor)
             .id(route)
             .safeAreaBar(edge: .top) {
                 Picker("通知类型", selection: $route) {
@@ -47,6 +49,8 @@ struct DYNoticeListScreen: View {
     let route: DYMsgRoute
     let onWeb: (URL) -> Void
     let onViewedGroup: (Int) -> Void
+    /// 开作者主页。由信息页在标题栏外面弹，不然主页的返回键会跑到这一页的标题栏上
+    let onAuthor: (DYAweme.Author) -> Void
     let isActive: Bool
     @Environment(\.colorScheme) private var scheme
     @ObservedObject private var emojiStore = DYEmojiStore.shared
@@ -57,7 +61,6 @@ struct DYNoticeListScreen: View {
     @State private var hasMore = true
     @State private var loading = false
     @State private var error: String?
-    @State private var author: DYAweme.Author?
     @State private var player: DYMessagePlay?
     @State private var opening = false
     @State private var loadGen = 0
@@ -83,11 +86,12 @@ struct DYNoticeListScreen: View {
     @State private var toastTask: Task<Void, Never>?
     @FocusState private var replyFocused: Bool
     init(bridge: DouyinBridge, route: DYMsgRoute, onWeb: @escaping (URL) -> Void, onViewedGroup: @escaping (Int) -> Void,
-         isActive: Bool = true) {
+         onAuthor: @escaping (DYAweme.Author) -> Void, isActive: Bool = true) {
         self.bridge = bridge
         self.route = route
         self.onWeb = onWeb
         self.onViewedGroup = onViewedGroup
+        self.onAuthor = onAuthor
         self.isActive = isActive
         let group = route.filters.first ?? .all
         _group = State(initialValue: group)
@@ -140,17 +144,13 @@ struct DYNoticeListScreen: View {
             activationGeneration += 1
             if !active { replyFocused = false }
         }
-        .dySlideCover(item: $author) { a, close in
-            NavigationStack {
-                DYAuthorScreen(bridge: bridge, author: a, onClose: close)
-            }
-        }
         .sheet(item: Binding(get: { diggList.map { DYMoveRequest(ids: [$0]) } }, set: { diggList = $0?.ids.first })) { r in
-            DYDiggUsersScreen(bridge: bridge, awemeID: r.ids[0]) { a in diggList = nil; author = a }
+            DYDiggUsersScreen(bridge: bridge, awemeID: r.ids[0]) { a in diggList = nil; onAuthor(a) }
         }
-        .fullScreenCover(item: $player) { p in
+        .dySlideCover(item: $player, slidesFirst: .black) { p, close in
+            // 作者页由播放器自己弹在上面：交给这一页弹的话，要先关掉播放器才看得到
             DYListPlayer(bridge: bridge, title: p.item.desc.isEmpty ? "视频" : p.item.desc, items: [p.item], start: 0,
-                         onAuthor: { author = $0.author }, commentFocus: p.focus, hardStopOnDismiss: true)
+                         onAuthor: { _ in }, commentFocus: p.focus, hardStopOnDismiss: true, presentsAuthor: true, onClose: close)
         }
         .safeAreaInset(edge: .bottom) { if replying != nil { replyBar } }
         .overlay(alignment: .bottom) {
@@ -612,11 +612,11 @@ struct DYNoticeListScreen: View {
         guard isActive else { return }
         let generation = activationGeneration
         if n.type == 33, let a = n.author {
-            author = a
+            onAuthor(a)
             return
         }
         guard let id = n.awemeID, !id.isEmpty, id != "0" else {
-            if let a = n.author { author = a }
+            if let a = n.author { onAuthor(a) }
             return
         }
         guard !opening else { return }
