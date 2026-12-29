@@ -341,7 +341,8 @@ struct DYUpstreamVideoPage: View {
         }
         .onAppear { if isCurrent, onBack == nil { DYBoostRouter.shared.adopt(boost) } }
         // 弹幕：轮到这条时才拉（一次拉整条视频的）——共用 DYDanmakuModel
-        .task(id: isCurrent) { await dm.load(item, isCurrent: isCurrent, bridge: bridge) }
+        // 弹幕关着就不拉；中途打开会从这里补拉
+        .task(id: isCurrent && danmakuOn) { await dm.load(item, isCurrent: isCurrent && danmakuOn, bridge: bridge) }
         .onReceive(bridge?.$authorFollowStates.eraseToAnyPublisher() ?? Just([:]).eraseToAnyPublisher()) { states in
             followedOverride = item.author.secUid.flatMap { states[$0] } ?? item.author.uid.flatMap { states[$0] }
         }

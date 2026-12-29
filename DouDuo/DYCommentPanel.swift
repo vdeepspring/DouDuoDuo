@@ -354,10 +354,10 @@ struct DYCommentPanel: View {
                                 .id(c.id)
                             }
                             if let error {
-                                Text(error).font(.caption).foregroundStyle(.themeTextSecondary)
+                                // 重试 = 换回转圈，转圈一露出来就接着拉
+                                DYListErrorRow(text: error) { self.error = nil }
                                     .frame(maxWidth: .infinity)
-                            }
-                            if hasMore {
+                            } else if hasMore {
                                 ProgressView().frame(maxWidth: .infinity)
                                     .onAppear { Task { await load() } }
                             } else if items.isEmpty {
@@ -554,19 +554,24 @@ struct DYCommentPanel: View {
             mySec = me.secUid; myName = me.name; myAvatar = me.avatar
         }
         .task { restoreDraft() }
-        .onChange(of: draft) { _, text in DYCommentDraftStore.save(currentDraftKey, text: text) }
+        .onChange(of: draft) { _, text in DYCommentDraftWriter.shared.note(currentDraftKey, text: text) }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            DYCommentDraftWriter.shared.flush()
+        }
         .onChange(of: replyTo?.id) { _, _ in switchDraftTarget() }
         // 选着要回复的人 / 输入卡片升着：半折叠下半屏不切成触控板（DYTouchpad）
         .onChange(of: replyTo != nil || composing, initial: true) { _, busy in DYTouchpadHold.shared.composing = busy }
         .onDisappear {
+            DYCommentDraftWriter.shared.flush()
             DYTouchpadHold.shared.composing = false
             commentDrag?.composing = false
             commentDrag?.closeComposer = nil
         }
         .alert("这条可能已经发出去了", isPresented: Binding(get: { confirmResend != nil }, set: { if !$0 { confirmResend = nil } })) {
+            Button("刷新看看") { if let id = confirmResend { Task { await recheck(id) } }; confirmResend = nil }
             Button("仍要重发") { if let id = confirmResend { Task { await deliver(id) } }; confirmResend = nil }
             Button("先不发", role: .cancel) { confirmResend = nil }
-        } message: { Text("抖音没给明确结果。重发前建议先下拉刷新看看评论区有没有这条，否则可能发两条。") }
+        } message: { Text("抖音没给明确结果。重发前先刷新，看看评论区里有没有这条，否则可能发两条。") }
         .alert("删除这条评论？", isPresented: Binding(get: { deletingComment != nil }, set: { if !$0 { deletingComment = nil } })) {
             Button("删除", role: .destructive) {
                 if let c = deletingComment { Task { await deleteComment(c, parent: deletingParent) } }
@@ -792,6 +797,7 @@ struct DYCommentPanel: View {
 
     /// 打开评论区：把这条作品上次没发的草稿放回来
     private func restoreDraft() {
+        DYCommentDraftWriter.shared.flush()
         draftKey = currentDraftKey
         if draft.isEmpty, let saved = DYCommentDraftStore.load(currentDraftKey) { draft = saved }
     }
@@ -800,6 +806,7 @@ struct DYCommentPanel: View {
     private func switchDraftTarget() {
         let key = currentDraftKey
         guard key != draftKey else { return }
+        DYCommentDraftWriter.shared.drop()   // 下面直接存旧目标的，别让晚到的那次写错地方
         if let old = draftKey { DYCommentDraftStore.save(old, text: draft) }
         draftKey = key
         if let saved = DYCommentDraftStore.load(key) { draft = saved }
@@ -848,6 +855,7 @@ struct DYCommentPanel: View {
                               time: Date().timeIntervalSince1970, replies: 0, ip: nil, sec: mySec,
                               parent: top, replyTo: to)
         if let top { replies[top, default: []].insert(local, at: 0) } else { items.insert(local, at: 0) }
+        DYCommentDraftWriter.shared.drop()
         DYCommentDraftStore.remove(currentDraftKey)
         draft = ""; replyTo = nil; replyParent = nil; sendErr = nil
         clearCommentImage()
@@ -1285,8 +1293,31 @@ struct DYCommentPanel: View {
             }
             #endif
         } catch {
+            // hasMore 不动：断在半路时还能重试，关掉再开也接着往下拉
             self.error = error.localizedDescription
-            hasMore = false
+        }
+    }
+
+    /// 结果不明的那条要不要重发，先重拉一遍它所在的那一层看看有没有。本地待发的几条留着
+    private func recheck(_ localID: String) async {
+        guard let job = pending[localID] else { return }
+        do {
+            if let top = job.top {
+                let r = try await bridge.fetchReplies(aweme.id, commentID: top, cursor: 0)
+                let fresh = Set(r.items.map(\.id))
+                let old = replies[top] ?? []
+                replies[top] = old.filter { DYPendingSend.isLocal($0.id) } + r.items
+                    + old.filter { !DYPendingSend.isLocal($0.id) && !fresh.contains($0.id) }
+            } else {
+                let r = try await bridge.fetchComments(aweme.id, cursor: 0, insert: nil)
+                let fresh = Set(r.items.map(\.id))
+                items = items.filter { DYPendingSend.isLocal($0.id) } + r.items
+                    + items.filter { !DYPendingSend.isLocal($0.id) && !fresh.contains($0.id) }
+                total = max(r.total, aweme.stats.comment)
+            }
+            sendErr = nil
+        } catch {
+            sendErr = "没刷新成：" + error.localizedDescription
         }
     }
 }

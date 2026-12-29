@@ -234,7 +234,7 @@ final class DYZoomAnchors {
     func view(_ id: String?) -> UIView? {
         guard let id, let v = views[id]?.view, v.window != nil || v.superview != nil else { return nil }
         if lit !== v { lit?.image = nil }
-        v.image = v.cover.flatMap { ImageCache.shared.memoryCached($0) }
+        v.image = v.cover.flatMap { ImageCache.shared.gridCover($0) }
         lit = v
         return v
     }

@@ -512,9 +512,21 @@ struct PlayerPage: View {
     /// 用户是不是手动暂停了：回前台不能把「我自己按的暂停」当成后台中断接着播。
     @State private var userPaused = false
     @State private var seeking = false
-    @State private var seekPreview: Double = 0
-    @State private var seekDelta: Double = 0
-    @State private var previewImage: UIImage?
+    /// 拖到哪了、预览小图：手指每动一下都变，跟 clock 一样单独放，只有预览气泡和进度条跟着刷，整页不重算。
+    /// 页面 body 里别直接读下面三个，要读就包进 DDSeekReader
+    @State private var scrub = DDSeekPreview()
+    private var seekPreview: Double {
+        get { scrub.time }
+        nonmutating set { scrub.time = newValue }
+    }
+    private var seekDelta: Double {
+        get { scrub.delta }
+        nonmutating set { scrub.delta = newValue }
+    }
+    private var previewImage: UIImage? {
+        get { scrub.image }
+        nonmutating set { scrub.image = newValue }
+    }
     @State private var lastPreviewAt: Double = 0
     /// 每次跳转 +1：旧跳转的踢 / 卡死检查 / 日志看到不是自己就收手
     @State private var seekGen = 0
@@ -989,7 +1001,6 @@ struct PlayerPage: View {
             syncScreenAwake()
         }
         .onChange(of: seeking) { _, _ in pushRailProgress() }
-        .onChange(of: seekPreview) { _, _ in if seeking { pushRailProgress() } }
         .onChange(of: isActive) { _, active in if !active, rateBoost { handleLongPress(false) } }
         .onChange(of: muted) { _, m in
             guard isActive else { return }
@@ -1244,6 +1255,7 @@ struct PlayerPage: View {
         seekPreview = max(0, min(duration, holdAnchor + dx / max(w, 1) * duration * 0.9))
         seekDelta = seekPreview - current
         requestPreview(seekPreview)
+        pushRailProgress()
     }
 
     private func endSeekGesture() {
@@ -1361,9 +1373,10 @@ struct PlayerPage: View {
     }
 
     private var seekHUD: some View {
+        DDSeekReader(scrub: scrub) { scrub in
         VStack(spacing: 12) {
             Group {
-                if let img = previewImage {
+                if let img = scrub.image {
                     Image(uiImage: img).resizable().aspectRatio(contentMode: .fill)
                 } else {
                     Color.black.opacity(0.4).overlay(ProgressView().tint(.white))
@@ -1372,15 +1385,16 @@ struct PlayerPage: View {
             .frame(width: 196 * ui, height: 110 * ui)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             HStack(spacing: 8) {
-                Text(fmt(seekPreview)).font(.subheadline.weight(.semibold).monospacedDigit())
+                Text(fmt(scrub.time)).font(.subheadline.weight(.semibold).monospacedDigit())
                 Text("/ " + fmt(duration)).font(.caption.monospacedDigit()).opacity(0.6)
-                Text((seekDelta >= 0 ? "+" : "") + String(format: "%.0fs", seekDelta))
+                Text((scrub.delta >= 0 ? "+" : "") + String(format: "%.0fs", scrub.delta))
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(seekDelta >= 0 ? Color.green : Color.orange)
+                    .foregroundStyle(scrub.delta >= 0 ? Color.green : Color.orange)
             }
             .foregroundStyle(.white)
         }
         .dyPlaybackHintStyle()
+        }
     }
 
     private func progressBar(_ cur: Double) -> some View {
@@ -1412,6 +1426,7 @@ struct PlayerPage: View {
                         seekPreview = max(0, min(duration, holdAnchor + v.translation.width / max(barWidth, 1) * duration))
                         seekDelta = seekPreview - current
                         requestPreview(seekPreview)
+                        pushRailProgress()
                     }
                     .onEnded { _ in if seeking { finishSeek() } })
         }
@@ -3012,6 +3027,20 @@ enum DYResumePolicy {
 /// 播放进度（见 PlayerPage.clock）：只让读它的小视图跟着刷新
 @MainActor final class DDPlaybackClock: ObservableObject {
     @Published var current: Double = 0
+}
+
+/// 拖动快进时的目标位置和预览小图（见 PlayerPage.scrub）
+@MainActor @Observable final class DDSeekPreview {
+    var time: Double = 0
+    var delta: Double = 0
+    var image: UIImage?
+}
+
+/// 在自己的 body 里读，变化只刷它自己
+struct DDSeekReader<Content: View>: View {
+    let scrub: DDSeekPreview
+    @ViewBuilder let content: (DDSeekPreview) -> Content
+    var body: some View { content(scrub) }
 }
 
 struct DDClockReader<Content: View>: View {

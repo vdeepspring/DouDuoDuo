@@ -561,7 +561,7 @@ struct DYSearchLiveList: View {
     }
     private func cell(_ room: DYLiveRoom) -> some View {
         Color.black.aspectRatio(3/4, contentMode: .fit)
-            .overlay { CachedAsyncImage(url: room.cover.flatMap(URL.init(string:))) { $0.resizable().scaledToFill() } placeholder: { Color.white.opacity(0.06) } }
+            .overlay { CachedAsyncImage(url: room.cover.flatMap(URL.init(string:)), thumbnailMaxPixel: ImageCache.gridPixel) { $0.resizable().scaledToFill() } placeholder: { Color.white.opacity(0.06) } }
             .clipped()
             .overlay(alignment: .topLeading) {
                 Text("直播中").font(.dyBadge).foregroundStyle(.white)

@@ -66,3 +66,37 @@ enum DYCommentDraftStore {
         return (try? JSONDecoder().decode([String: Entry].self, from: d)) ?? [:]
     }
 }
+
+/// 边打字边存草稿。存一次要把全部草稿读出来再写回去，所以停手半秒才写；
+/// 关评论区、切后台、换回复对象时由界面当场写掉或丢掉
+@MainActor
+final class DYCommentDraftWriter {
+    static let shared = DYCommentDraftWriter()
+    static let delay: Duration = .milliseconds(500)
+    private let defaults: UserDefaults
+    private var waiting: (id: String, text: String)?
+    private var timer: Task<Void, Never>?
+
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    func note(_ id: String, text: String) {
+        if let waiting, waiting.id != id { flush() }
+        waiting = (id, text)
+        timer?.cancel()
+        timer = Task { [weak self] in
+            do { try await Task.sleep(for: Self.delay) } catch { return }
+            self?.flush()
+        }
+    }
+
+    func flush() {
+        guard let now = waiting else { return }
+        drop()
+        DYCommentDraftStore.save(now.id, text: now.text, defaults: defaults)
+    }
+
+    func drop() {
+        timer?.cancel(); timer = nil
+        waiting = nil
+    }
+}

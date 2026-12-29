@@ -132,28 +132,31 @@ final class ImageCache {
 
     private func makeLoadTask(_ url: URL) -> Task<UIImage?, Never> {
         Task<UIImage?, Never> {
-            do {
-                // 磁盘命中（后台线程读，不卡 UI）
-                if let disk = await self.diskCachedAsync(url) { return disk }
-                let data: Data
-                var req = URLRequest(url: url)
-                req.cachePolicy = .returnCacheDataElseLoad
-                let resp: URLResponse
-                (data, resp) = try await URLSession.shared.data(for: req)
-                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                guard let img = UIImage(data: data) else {
-                    // 诊断：图片拉回来但解不出来（403 文本 / heic 不支持等）——之前一律静默变空白
-                    DYLiveModel.log("DDIMG fail http=\(code) bytes=\(data.count) head=\(data.prefix(4).map { String(format: "%02x", $0) }.joined()) host=\(url.host ?? "") ext=\(url.pathExtension)")
-                    return nil
-                }
-                // 写磁盘持久化（后台队列，不阻塞）
-                let path = self.diskPath(url)
-                self.io.async { try? data.write(to: path, options: .atomic) }
-                return img
-            } catch {
-                DYLiveModel.log("DDIMG error host=\(url.host ?? "") \((error as NSError).code)")
+            // 磁盘命中（后台线程读，不卡 UI）
+            if let disk = await self.diskCachedAsync(url) { return disk }
+            return await self.download(url).flatMap { UIImage(data: $0) }
+        }
+    }
+
+    /// 下载并写盘，返回原始数据；解不成图片的当没拿到
+    private func download(_ url: URL) async -> Data? {
+        do {
+            var req = URLRequest(url: url)
+            req.cachePolicy = .returnCacheDataElseLoad
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard UIImage(data: data) != nil else {
+                // 诊断：图片拉回来但解不出来（403 文本 / heic 不支持等）——之前一律静默变空白
+                DYLiveModel.log("DDIMG fail http=\(code) bytes=\(data.count) head=\(data.prefix(4).map { String(format: "%02x", $0) }.joined()) host=\(url.host ?? "") ext=\(url.pathExtension)")
                 return nil
             }
+            // 写磁盘持久化（后台队列，不阻塞）
+            let path = diskPath(url)
+            io.async { try? data.write(to: path, options: .atomic) }
+            return data
+        } catch {
+            DYLiveModel.log("DDIMG error host=\(url.host ?? "") \((error as NSError).code)")
+            return nil
         }
     }
 }
@@ -163,6 +166,12 @@ final class ImageCache {
 // 且 UIImage(data:) 是懒解码——第一次上屏时在主线程解码，面板一打开十几张同时解 = 卡一下。
 // 缩略图在后台用 ImageIO 直接按目标尺寸解码，内存缓存单独一份（key = url#thumbN），原图缓存不受影响。
 extension ImageCache {
+    /// 作品格子的封面：最宽的格子约 230pt（3 倍屏约 690px），竖图按这个长边解出来刚好够清楚
+    static let gridPixel = 960
+
+    /// 格子封面此刻内存里有的那张：先缩略图，再原图
+    func gridCover(_ url: URL) -> UIImage? { memoryThumb(url, maxPixel: Self.gridPixel) ?? memoryCached(url) }
+
     func thumbKey(_ url: URL, _ maxPixel: Int) -> URL {
         URL(string: url.absoluteString + "#thumb\(maxPixel)") ?? url
     }
@@ -171,22 +180,27 @@ extension ImageCache {
         memoryCached(thumbKey(url, maxPixel))
     }
 
-    /// 后台下采样：原图优先用内存/磁盘缓存的数据，没有才走 load() 下载（顺带写盘）
+    /// 后台下采样：磁盘有原图就用，没有就下载（顺带写盘）。原图不进内存缓存，不然省不下来。
+    /// 同一张同时要几次只做一遍
     func loadThumb(_ url: URL, maxPixel: Int) async -> UIImage? {
         let key = thumbKey(url, maxPixel)
         if let hit = memoryCached(key) { return hit }
-        let thumb: UIImage? = await Task.detached(priority: .userInitiated) { [self] () -> UIImage? in
-            var data = diskData(url)
-            if data == nil, let full = await self.load(url) {
-                data = diskData(url) ?? full.jpegData(compressionQuality: 0.9)
+        var created = false
+        let task: Task<UIImage?, Never> = lock.withLock {
+            if let running = inflight[key] { return running }
+            created = true
+            let fresh = Task.detached(priority: .userInitiated) { [self] () -> UIImage? in
+                var data = diskData(url)
+                if data == nil { data = await download(url) }
+                guard let data, let thumb = Self.downsample(data, maxPixel: maxPixel) else { return nil }
+                storeMemory(thumb, for: key, cost: thumb.cgImage.map { $0.bytesPerRow * $0.height } ?? 0)
+                return thumb
             }
-            guard let data else { return nil }
-            return Self.downsample(data, maxPixel: maxPixel)
-        }.value
-        if let thumb {
-            let cost = thumb.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
-            storeMemory(thumb, for: key, cost: cost)
+            inflight[key] = fresh
+            return fresh
         }
+        let thumb = await task.value
+        if created { lock.withLock { inflight[key] = nil } }
         return thumb
     }
 

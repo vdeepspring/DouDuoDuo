@@ -380,6 +380,10 @@ struct DYNativeChatView: View {
                 } else { avatar(for: m) }
                 content(m, mine: mine, body: body)
                     .contextMenu {
+                        if case .text(let text) = body {
+                            Button("拷贝", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
+                                .accessibilityIdentifier("douyin.chat.native.copy")
+                        }
                         if let onDelete, m.serverID > 0 {
                             Button("删除", systemImage: "trash", role: .destructive) { onDelete(m) }
                                 .accessibilityIdentifier("douyin.chat.native.delete")

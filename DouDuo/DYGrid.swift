@@ -114,7 +114,7 @@ struct DYGrid: View {
                     }
                 }
             } preview: {
-                CachedAsyncImage(url: a.cover.flatMap(URL.init(string:))) { img in img.resizable().scaledToFill() }
+                CachedAsyncImage(url: a.cover.flatMap(URL.init(string:)), thumbnailMaxPixel: ImageCache.gridPixel) { img in img.resizable().scaledToFill() }
                     placeholder: { Color.black }
                     .frame(width: 270, height: 360).clipped()
             }
@@ -218,7 +218,7 @@ struct DYGrid: View {
     private func cell(_ a: DYAweme) -> some View {
         cellBase
             .overlay {
-                CachedAsyncImage(url: a.cover.flatMap(URL.init(string:))) { img in img.resizable().scaledToFill() }
+                CachedAsyncImage(url: a.cover.flatMap(URL.init(string:)), thumbnailMaxPixel: ImageCache.gridPixel) { img in img.resizable().scaledToFill() }
                     placeholder: { Color.white.opacity(0.06) }
             }
             .clipped()

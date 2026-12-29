@@ -31,7 +31,7 @@ struct DYComment {}
 enum DYLivePlaybackGate {
 ''' + apply + '''}
 ''' + playback + pending + r'''
-@main struct T { @MainActor static func main() {
+@main struct T { @MainActor static func main() async {
   var fails = 0
   func check(_ b: Bool, _ n: String) { print((b ? "PASS " : "FAIL ") + n); if !b { fails += 1 } }
   let pb = DDPlayback.shared
@@ -66,6 +66,21 @@ enum DYLivePlaybackGate {
   check(DYCommentDraftStore.load(k, defaults: d) == nil, "clearing the input deletes the draft")
   for i in 0..<60 { DYCommentDraftStore.save("v\(i)", text: "t", now: Date().addingTimeInterval(Double(i)), defaults: d) }
   check(DYCommentDraftStore.load("v0", defaults: d) == nil && DYCommentDraftStore.load("v59", now: Date().addingTimeInterval(60), defaults: d) == "t", "capacity keeps the newest 50")
+  // 边打字边存：停手才写一次；丢掉的不能晚到再写回来；换目标时旧的先落盘
+  let e = UserDefaults(suiteName: "drafts-\(UUID().uuidString)")!
+  let w = DYCommentDraftWriter(defaults: e)
+  w.note("t1", text: "a"); w.note("t1", text: "ab")
+  check(DYCommentDraftStore.load("t1", defaults: e) == nil, "typing does not write on every key")
+  try? await Task.sleep(for: .milliseconds(900))
+  check(DYCommentDraftStore.load("t1", defaults: e) == "ab", "the latest text is written after a pause")
+  w.note("t1", text: "abc"); w.flush()
+  check(DYCommentDraftStore.load("t1", defaults: e) == "abc", "flush writes at once")
+  w.note("t1", text: "sent"); w.drop(); DYCommentDraftStore.remove("t1", defaults: e)
+  try? await Task.sleep(for: .milliseconds(900))
+  check(DYCommentDraftStore.load("t1", defaults: e) == nil, "a dropped draft never comes back after sending")
+  w.note("t1", text: "one"); w.note("t2", text: "two")
+  check(DYCommentDraftStore.load("t1", defaults: e) == "one", "changing target writes the old one first")
+  w.drop()
   print("checks failures=\(fails)"); if fails > 0 { exit(1) }
 } }
 '''
