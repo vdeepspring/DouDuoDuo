@@ -109,6 +109,17 @@ struct DYLiveModuleRequest: Equatable {
     var action: Action
 }
 
+/// 当前这一间的页滑到了哪。画面是垫在分页底下的单独一层（全程只有一个播放器），不跟着它就只有文字在动
+@MainActor @Observable final class DYLivePageShift {
+    var y: CGFloat = 0
+}
+
+/// 单独一层读位移：滑动时只挪画面，直播页不重算
+private struct DYLiveFollowsPage: ViewModifier {
+    let shift: DYLivePageShift
+    func body(content: Content) -> some View { content.offset(y: shift.y) }
+}
+
 struct DYLiveFeed: View {
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var scheme
@@ -126,6 +137,7 @@ struct DYLiveFeed: View {
     /// 默认模式保留左上角「发现更多 / 正在直播」。简洁和极简只从模块菜单进入。
     var onChannelDragEnd: ((CGFloat, CGFloat, CGFloat, Bool) -> Void)? = nil
     @StateObject private var chat = DYLiveChat()
+    @State private var pageShift = DYLivePageShift()
     @State private var draft = ""
     @State private var sending = false
     /// 输入框还没连上时先排队的文字：连通后自动发出去，不用让用户干等 15 秒再打一遍
@@ -209,6 +221,7 @@ struct DYLiveFeed: View {
                         .position(x: videoFrame.midX, y: videoFrame.midY)
                         .allowsHitTesting(false)
                         .accessibilityIdentifier("live.letterbox.cover")
+                        .modifier(DYLiveFollowsPage(shift: pageShift))
                 }
                 // 进房后竖着看横屏直播：画面放到主播栏下面，评论全排在画面下方
                 let raised = shown.layout == .existing && model.entered
@@ -239,12 +252,14 @@ struct DYLiveFeed: View {
                     .position(center)
                     .allowsHitTesting(false)
                     .opacity(currentRoom?.isAudioOnly == true ? 0 : 1)
+                    .modifier(DYLiveFollowsPage(shift: pageShift))
                 // 进房后留边跟着画面变色；预览列表照旧用封面垫底
                 if shown.layout == .existing, model.entered {
                     let size = CGSize(width: hostSize.width * (columnPlace?.scale ?? 1), height: hostSize.height * (columnPlace?.scale ?? 1))
                     let picture = CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2, width: size.width, height: size.height)
                     DYLiveStageLight(model: model, cover: currentRoom?.cover.flatMap(URL.init(string:)), video: picture,
                                      running: active && model.ready && currentRoom?.isAudioOnly != true)
+                        .modifier(DYLiveFollowsPage(shift: pageShift))
                 }
                 if model.rooms.isEmpty { emptyState }
                 else {
@@ -841,6 +856,10 @@ struct DYLiveFeed: View {
                                    holdsChrome: emojiOpen,
                                    onChromeDimmed: { dimmed in withAnimation(.easeInOut(duration: 0.2)) { roomChromeDimmed = dimmed } })
                         .containerRelativeFrame([.horizontal, .vertical])
+                        // 换台时新的这一间也要报一次，所以把「是不是当前」一起比
+                        .onGeometryChange(for: CGFloat?.self) { [current = model.currentID == room.id] g in
+                            current ? g.frame(in: .named("live.pager")).minY : nil
+                        } action: { if let y = $0 { pageShift.y = y } }
                         .contentShape(Rectangle())
                         .accessibilityHidden(model.currentID != room.id)
                         .id(room.id)
@@ -855,6 +874,7 @@ struct DYLiveFeed: View {
         .scrollPosition(id: $scrollID)
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.interactively)
+        .coordinateSpace(.named("live.pager"))
         .ignoresSafeArea(.container, edges: .bottom)
         .ignoresSafeArea(.keyboard)
         .background(DYLivePagingKeyboardLock(locked: keyboardLocksPaging))
