@@ -124,6 +124,41 @@ enum DYOpenProbe {
     }
 }
 
+/// 收起评论那一下。正式包也写 DDCOMMENTCLOSE：每一帧隔了多久，卡在开头还是结尾一眼看得出。
+/// 顺带在这一小段里向屏幕要高刷新率：屏上还有固定 60 帧的弹幕，不要的话系统可能一直停在 60。停稳就放手，不多费电
+@MainActor
+enum DYCommentCloseProbe {
+    private static var link: CADisplayLink?
+    private static var start: CFTimeInterval = 0
+    private static var last: CFTimeInterval = 0
+    private static var gaps: [Int] = []
+    private static var how = ""
+    private static let target = Tick()
+
+    static func begin(_ kind: String) {
+        link?.invalidate()
+        how = kind; gaps = []; start = CACurrentMediaTime(); last = start
+        let l = CADisplayLink(target: target, selector: #selector(Tick.tick(_:)))
+        if ProcessInfo.processInfo.isLowPowerModeEnabled { DDFrameRateCap.apply(to: l) }
+        else { l.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120) }
+        l.add(to: .main, forMode: .common)
+        link = l
+    }
+    static func end() {
+        guard link != nil else { return }
+        link?.invalidate(); link = nil
+        DYLiveModel.log("DDCOMMENTCLOSE \(how) ms=\(Int((last - start) * 1000)) frames=\(gaps.count) max=\(gaps.max() ?? 0) gaps=\(gaps.prefix(60).map(String.init).joined(separator: ","))")
+    }
+    private final class Tick: NSObject {
+        @objc func tick(_ l: CADisplayLink) {
+            MainActor.assumeIsolated {
+                let now = CACurrentMediaTime()
+                gaps.append(Int(((now - last) * 1000).rounded())); last = now
+            }
+        }
+    }
+}
+
 import AVFoundation
 import UIKit
 import os

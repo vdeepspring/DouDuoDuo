@@ -633,9 +633,9 @@ struct PlayerPage: View {
     /// 画面没被放大、不是看完整画面时才画环境光。看评论时藏起来（lightsOff）
     /// 正在看评论：环境光和封面底都关掉，画面四周纯黑。半折叠停在触控板时不算
     /// 决定关掉评论、面板还在滑走时光就亮起来
-    private var lightsOff: Bool { commentsOpen && !touchpadEngaged && !(commentDrag?.leaving ?? false) }
-    /// 关评论后封面底比环境光晚一点回来：先亮的话会闪一下封面的颜色，再变成环境光
-    @State private var coverDimmed = false
+    /// ⚠️ 读了 leaving：只能在 DYDragLift 的闭包这类小视图里用，写在 body 里点一下关评论就整页重算
+    private var lightsOff: Bool { watching && !(commentDrag?.leaving ?? false) }
+    private var watching: Bool { commentsOpen && !touchpadEngaged }
     private var showsAmbient: Bool { videoAspect > 0 && videoScale == 1 && !fullPicture }
     /// 用户自己暂停了才显示进度条；缓冲、切后台不算。看完整画面时一直显示
     private var showsProgress: Bool { isActive && (seeking || fullPicture || userPaused && !cleanScreen) }
@@ -705,9 +705,8 @@ struct PlayerPage: View {
                 // 侧栏评论时也铺满上下安全区（左右由外层裁剪），底部不留白边 / 黑边
                 .ignoresSafeArea(playbackSafeAreaRegions, edges: restrictsPlaybackToPane ? .vertical : .all)
                 // 看完整画面、看评论时四周纯黑，只看画面本身
-                .opacity(fullPicture || lightsOff || coverDimmed ? 0 : 1)
-                // 开评论当场变黑，不跟着面板的动画慢慢退
-                .animation(nil, value: lightsOff)
+                .opacity(fullPicture ? 0 : 1)
+                .modifier(DYCoverDim(watching: watching, drag: commentDrag, reduceMotion: commentReduceMotion))
                 .allowsHitTesting(false)
                 .accessibilityIdentifier("douyin.video.letterbox.cover")
             // 同一个画面层只改填充、缩放和位移，不重建，打开评论时不闪黑、不断播
@@ -751,10 +750,6 @@ struct PlayerPage: View {
             .animation(commentReduceMotion ? nil : DYCommentMotion.animation, value: showsVideoAboveComments)
             }
             .animation(DYMotion.panel, value: restrictsPlaybackToPane)
-            .onChange(of: lightsOff, initial: true) { _, off in
-                if off { coverDimmed = true }
-                else if coverDimmed { withAnimation(commentReduceMotion ? nil : .easeOut(duration: 0.2).delay(0.12)) { coverDimmed = false } }
-            }
             .onChange(of: commentVideoFrame) { _, frame in if let frame { lastCommentFrame = frame } }
             .onChange(of: restrictsPlaybackToPane ? paneWidths?.video : nil, initial: true) { _, width in
                 if let width { lastPaneWidth = width }
@@ -774,7 +769,7 @@ struct PlayerPage: View {
                                    target: commentVideoFrame ?? lastCommentFrame, paneWidth: commentDrag?.paneWidth ?? 0)
                         // 看评论时只藏起来、不拆：拆了重装，暂停中的视频等不到新的一帧，关评论后光回不来
                         .opacity(visible ? 1 : 0)
-                        .animation(commentReduceMotion ? nil : .easeOut(duration: 0.1), value: visible)
+                        .animation(commentReduceMotion ? nil : .easeOut(duration: visible ? 0.24 : 0.1), value: visible)
                         .zIndex(visible ? 0 : -1)
                 }
                 }
@@ -3057,6 +3052,25 @@ struct DDClockReader<Content: View>: View {
 /// 一直挂着、只换大小：以前按需套遮罩，开关那一下视图类型变了，画面层被拆掉重建，
 /// 开侧栏评论时旧画面按原尺寸淡出、新画面再跳出来。
 /// 用矩形裁剪不用遮罩：遮罩会让每帧走离屏合成（多耗 GPU / 屏幕）。DOUDUO_PERF_TRY=MASK 可强制一直收紧做对照
+/// 看评论时封面底变黑，关掉时晚一点再亮（比环境光早回来会闪一下封面色）
+private struct DYCoverDim: ViewModifier {
+    let watching: Bool
+    let drag: DYCommentDrag?
+    let reduceMotion: Bool
+    @State private var dimmed = false
+    func body(content: Content) -> some View {
+        let off = watching && !(drag?.leaving ?? false)
+        content
+            .opacity(off || dimmed ? 0 : 1)
+            // 开评论当场变黑，不跟着面板的动画慢慢退
+            .animation(nil, value: off)
+            .onChange(of: off, initial: true) { _, off in
+                if off { dimmed = true }
+                else if dimmed { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2).delay(0.2)) { dimmed = false } }
+            }
+    }
+}
+
 struct DDVideoClip: Shape {
     static func needed(zoom: CGFloat, moved: Bool) -> Bool { moved || abs(zoom - 1) > 0.001 || DDPerfExperiment.on("MASK") }
     let on: Bool

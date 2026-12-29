@@ -102,7 +102,20 @@ final class DYCommentDrag {
         closed * travel + velocity * 0.15 > travel * 0.35
     }
 
-    /// 收尾用三次缓出，起步速度接上手指的速度；曲线准时停在终点，最后一帧不会再跳一下
+    /// 关掉要多久
+    nonisolated static let closeSeconds = 0.36
+
+    /// 关掉的曲线：点一下关的从静止慢慢起步，手拖的接着手指的速度走。
+    /// 起步就最快的曲线不行：开头只要丢一帧，视频就跳一大截（用户手机上一帧跳过全程三分之一）
+    nonisolated static func closeCurve(remaining: CGFloat, velocity: CGFloat) -> (seconds: Double, x1: Double, y1: Double) {
+        let x1 = 0.35, top = 2.6   // top：起步最多比匀速快这么多倍，再快就缩短时间
+        guard velocity > 1, remaining > 1 else { return (closeSeconds, x1, 0) }
+        let v = Double(velocity / remaining)
+        let seconds = min(closeSeconds, max(0.16, top / v))
+        return (seconds, x1, min(1, v * seconds * x1))
+    }
+
+    /// 弹回原位用三次缓出，起步速度接上手指的速度；曲线准时停在终点，最后一帧不会再跳一下
     nonisolated static func settleSeconds(remaining: CGFloat, velocity: CGFloat) -> Double {
         guard velocity > 1 else { return 0.25 }
         return min(0.25, max(0.14, Double(3 * remaining / velocity)))
@@ -115,9 +128,12 @@ final class DYCommentDrag {
         if self.axis != axis { self.axis = axis }
         let now = closed(axis)
         let remaining = (close ? 1 - now : now) * travel
-        let seconds = Self.settleSeconds(remaining: remaining, velocity: close ? velocity : -velocity)
+        let shape = Self.closeCurve(remaining: remaining, velocity: velocity)
+        let seconds = close ? shape.seconds : Self.settleSeconds(remaining: remaining, velocity: -velocity)
         let curve: Animation? = UIAccessibility.isReduceMotionEnabled || remaining < 0.5 ? nil
+            : close ? .timingCurve(shape.x1, shape.y1, 0.3, 1, duration: seconds)
             : .timingCurve(1.0 / 3, 1, 2.0 / 3, 1, duration: seconds)
+        if close, curve != nil { DYCommentCloseProbe.begin(velocity == 0 ? "tap" : "drag") }
         self.curve = curve
         guard let curve else {
             leaving = close
@@ -130,10 +146,11 @@ final class DYCommentDrag {
             leaving = close
             set(axis, close ? 1 : 0)
         }
-        // 缓出的最后一小段只剩一两个点的位移，等它走完按钮就回来得慢：关掉时走到这里就撤面板
+        // 撤面板要重算整页，占两三帧：等画面停稳了再撤，看不出来
         Task { [weak self] in
-            try? await Task.sleep(for: .seconds(close ? seconds * 0.85 : seconds))
+            try? await Task.sleep(for: .seconds(close ? seconds + 0.02 : seconds))
             self?.finish(mine, close: close, commit: commit)
+            if close { try? await Task.sleep(for: .milliseconds(120)); DYCommentCloseProbe.end() }
         }
     }
 
@@ -247,7 +264,7 @@ struct DYPaneStay: ViewModifier {
     }
 }
 
-/// 评论开着时藏起来（只藏不拆）。决定关掉后当场就位，不淡入：画在面板下面的自然被盖着，
+/// 评论开着时藏起来（只藏不拆）。决定关掉后马上就位：画在面板下面的自然被盖着，
 /// 画在面板上面的（首页按钮列、频道栏）按面板的边裁掉，看着也是随面板滑走露出来
 struct DYCommentReveal: ViewModifier {
     let hidden: Bool
@@ -260,7 +277,8 @@ struct DYCommentReveal: ViewModifier {
         let shown = !hidden || leaving
         content
             .opacity(shown ? 1 : 0)
-            .animation(nil, value: shown)
+            // 画在面板下面的当场就位（反正被盖着）；画在上面的淡入一下，不突然冒出来
+            .animation(clips && shown ? .easeOut(duration: 0.18) : nil, value: shown)
             .allowsHitTesting(!hidden)
             .accessibilityHidden(hidden)
             .modifier(DYPanelClip(drag: clips ? drag : nil, tracks: hidden, on: hidden && leaving, origin: origin))
@@ -268,35 +286,62 @@ struct DYCommentReveal: ViewModifier {
     }
 }
 
-/// 首页的标签栏：评论开着时藏起来，决定关掉的那一刻就放出来，跟面板一起走，不等面板收完再跳出来。
-/// 单独一层读 leaving，免得开关评论时整个首页重算
+/// 首页的标签栏。评论开关时只调透明度，不用系统的 toolbarVisibility：
+/// 那个每次都要把整页重排一遍（模拟器里 50 毫秒，正好堵在视频放大的头两帧），安全区也跟着跳。
+/// 位置一直留着，所以文案、按钮、面板都不用动。单独一层读 leaving，免得开关评论时整个首页重算
 struct DYFeedTabBar: ViewModifier {
     let hidden: Bool
     let comments: Bool
     let drag: DYCommentDrag
-    /// 标签栏在底部时，底下一共空出多少（含指示条）
-    @State private var full: CGFloat = 0
-    /// 眼下系统真的空出了多少
-    @State private var now: CGFloat = 0
-
     func body(content: Content) -> some View {
-        let shown = !hidden && !(comments && !drag.leaving)
         content
-            // 被评论藏起来的时候照样留着它的位置，放出来时文案、按钮、面板都不用动。
-            // 按实际差多少补多少：系统的安全区比标签栏晚一帧到，照开关来补会先塌一下再顶回去
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                Color.clear
-                    .frame(height: !hidden && DYSideColumn.shared.barAtBottom ? max(0, full - now) : 0)
-                    .allowsHitTesting(false)
-                    // 只有这一块不带动画。写成 .animation(nil) 挂在 content 上，面板滑走的动画会一起没了
-                    .transaction { $0.animation = nil }
+            .toolbarVisibility(hidden ? .hidden : .visible, for: .tabBar)
+            .background(DYTabBarFader(away: comments && !drag.leaving).allowsHitTesting(false).accessibilityHidden(true))
+    }
+}
+
+private struct DYTabBarFader: UIViewRepresentable {
+    let away: Bool
+    func makeUIView(context: Context) -> Finder { Finder() }
+    func updateUIView(_ view: Finder, context: Context) { view.set(away) }
+
+    final class Finder: UIView {
+        private var away = false
+        private weak var tabs: UITabBarController?
+
+        func set(_ on: Bool) {
+            guard on != away else { return }
+            away = on
+            apply(animated: true)
+        }
+        /// 折叠、转屏后系统可能换一条新的栏，进窗口时按现在的状态再设一次
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil { DispatchQueue.main.async { [weak self] in self?.apply(animated: false) } }
+        }
+        private func apply(animated: Bool) {
+            let bars = find()
+            guard !bars.isEmpty else { return }
+            for bar in bars { bar.accessibilityElementsHidden = away }
+            let alpha: CGFloat = away ? 0 : 1
+            guard animated else { for bar in bars { bar.alpha = alpha }; return }
+            // 收起时等面板滑过它的位置再淡入，不盖在面板上
+            UIView.animate(withDuration: away ? 0.1 : 0.16, delay: away ? 0 : DYCommentDrag.closeSeconds * 0.55,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) { for bar in bars { bar.alpha = alpha } }
+        }
+        /// 栏横在底部和竖在边上时，系统用的不是同一个视图，竖的那个也不是 tabBar。
+        /// 不认系统内部的类名：标签页控制器里不装内容的那几层就是栏
+        private func find() -> [UIView] {
+            if tabs?.viewIfLoaded?.window == nil {
+                var next: UIResponder? = self
+                while let r = next, tabs?.viewIfLoaded?.window == nil {
+                    if let vc = r as? UIViewController { tabs = vc as? UITabBarController ?? vc.tabBarController }
+                    next = r.next
+                }
             }
-            .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { inset in
-                now = inset
-                let extra = inset - DYDuoMetrics.windowBottomInset
-                if shown, extra > 1, extra <= 100 { full = inset }
-            }
-            .toolbarVisibility(shown ? .visible : .hidden, for: .tabBar)
+            guard let root = tabs?.viewIfLoaded else { DYLiveModel.log("DDTABBAR 没找到标签栏"); return [] }
+            return root.subviews.filter { !isDescendant(of: $0) }
+        }
     }
 }
 
