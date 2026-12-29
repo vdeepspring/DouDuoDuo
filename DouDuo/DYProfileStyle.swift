@@ -7,7 +7,7 @@ import UIKit
 
 /// 主页背景用的图，后台算好存着，滚动时只搬位置、不再算模糊
 struct DYProfileArt {
-    /// 顶上那张：轻度磨砂，还看得出拍的是什么
+    /// 顶上那张：只蒙很薄一层磨砂，一眼看得出拍的是什么（用户嫌再糊就看不清）
     let banner: UIImage
     /// 铺满整页的底色：同一张图糊到只剩颜色
     let tint: UIImage
@@ -67,7 +67,7 @@ private enum DYProfileArtRenderer {
     static func render(_ image: CGImage, avatar: Bool) -> DYProfileArt? {
         // 磨砂的粗细按图片宽度算：图大图小，铺到屏幕上看着一样
         let width = CGFloat(image.width)
-        guard let banner = blurred(image, radius: width * (avatar ? 0.16 : 0.011)),
+        guard let banner = blurred(image, radius: width * (avatar ? 0.16 : 0.0012)),
               let tint = blurred(small(image) ?? image, radius: 12) else { return nil }
         return DYProfileArt(banner: UIImage(cgImage: banner), tint: UIImage(cgImage: tint),
                             dark: brightness(image) < 0.6, fromAvatar: avatar)
@@ -121,10 +121,10 @@ struct DYProfileBackdrop: View {
                         .overlay(Color.ddBackground.opacity(0.86))
                     Image(uiImage: art.banner).resizable().scaledToFill()
                         .frame(width: geo.size.width, height: height).clipped()
-                        .overlay((scheme == .dark || art.dark ? Color.black : .white).opacity(art.fromAvatar ? 0.35 : 0.2))
+                        .overlay((scheme == .dark || art.dark ? Color.black : .white).opacity(art.fromAvatar ? 0.35 : 0.1))
                         .mask {
-                            LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.55),
-                                                   .init(color: .black.opacity(0.45), location: 0.78), .init(color: .clear, location: 1)],
+                            LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.65),
+                                                   .init(color: .black.opacity(0.45), location: 0.84), .init(color: .clear, location: 1)],
                                            startPoint: .top, endPoint: .bottom)
                         }
                         .offset(y: -max(0, scroll.offset))
@@ -137,6 +137,17 @@ struct DYProfileBackdrop: View {
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .transaction { $0.animation = nil }
+    }
+}
+
+/// 背景图基本不糊了，字压在树枝、人脸这种花的地方会看不清：字的四周垫一圈跟字色相反的柔光，不用再把图压暗
+struct DYProfileHalo: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    func body(content: Content) -> some View {
+        let glow: Color = scheme == .dark ? .black : .white
+        content
+            .shadow(color: glow.opacity(0.9), radius: 1.5)
+            .shadow(color: glow.opacity(0.7), radius: 5)
     }
 }
 

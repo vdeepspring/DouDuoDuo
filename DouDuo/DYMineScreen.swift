@@ -732,6 +732,7 @@ struct DYUserHeader<Trailing: View>: View {
             // 窄栏（内屏右侧 1/3 作者栏）放不下一行时先收间距，再拆两行；数字和字不许断行
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 16) { followersFollowing; likesWorks }
+                .modifier(DYProfileHalo())
                 HStack(spacing: 8) { followersFollowing; likesWorks }
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 12) { followersFollowing }
@@ -745,9 +746,11 @@ struct DYUserHeader<Trailing: View>: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+            .modifier(DYProfileHalo())
     }
 
     private var name: some View {
+                    .modifier(DYProfileHalo())
         Text(user.name).font(.title2.weight(.bold)).foregroundStyle(Color.primary)
             .lineLimit(2).minimumScaleFactor(0.7)
     }
