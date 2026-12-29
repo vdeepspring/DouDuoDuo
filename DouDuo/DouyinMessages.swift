@@ -240,6 +240,7 @@ struct DYMessagesScreen: View {
         }
         .onChange(of: navigation.chatID) { _, id in
             openVideoTask?.cancel(); openingVideo = nil
+            DYSharedWorks.shared.stop()
             if id == nil {
                 if !nativeChat.conversationID.isEmpty { markChatRead("conversation:" + nativeChat.conversationID, fallbackLast: nil) }
                 composer.disconnect(); nativeChat.close(); composerAttach?.cancel(); composerAttach = nil; composerAttachFailed = nil
@@ -757,6 +758,19 @@ struct DYMessagesScreen: View {
 
     /// 聊天里点分享的视频 → 原生播放器
     private func openSharedVideo(_ id: String) {
+        guard videoPlay == nil else { return }
+        let works = DYSharedWorks.shared
+        DYOpenProbe.tap(id, warm: works.state(id))
+        works.open(id, bridge: bridge)
+        var items = nativeChat.sharedWorkCards
+        if let i = items.firstIndex(where: { $0.id == id }) {
+            // 点下去就滑进去，资料到了再补上（见 DYChatWorkPlayer）
+            openVideoTask?.cancel(); openingVideo = nil
+            if let item = works.cached(id) { items[i] = item }
+            videoPlay = DYMessagePlay(item: items[i], items: items, start: i)
+            DYLiveModel.log("DDMSGVIDEO jump \(id) via=native ready=\(items[i].play != nil || !items[i].images.isEmpty) list=\(items.count)")
+            return
+        }
         // 正在打开这条就别再开一遍；换点另一条，以后点的为准
         guard openingVideo != id else { return }
         openVideoTask?.cancel()
@@ -767,17 +781,11 @@ struct DYMessagesScreen: View {
             // 按第几次点来认：失败后马上再点同一条，上一次收尾不能把这一次的转圈关掉
             defer { if openVideoTurn == turn { openingVideo = nil } }
             do {
-                let item = try await bridge.awemeDetail(id)
+                let item = try await works.detail(id, bridge: bridge)
                 // 等的时候已经离开这条聊天，就不再弹出来
                 guard !Task.isCancelled, navigation.chatID == chatID else { return }
-                var items = nativeChat.sharedWorkCards
-                if let i = items.firstIndex(where: { $0.id == id }) {
-                    items[i] = item
-                    videoPlay = DYMessagePlay(item: item, items: items, start: i)
-                } else {
-                    videoPlay = DYMessagePlay(item: item)
-                }
-                DYLiveModel.log("DDMSGVIDEO jump \(id) via=native kind=\(item.images.isEmpty ? "video" : "gallery\(item.images.count)") list=\(items.count)")
+                videoPlay = DYMessagePlay(item: item)
+                DYLiveModel.log("DDMSGVIDEO jump \(id) via=native list=0")
             } catch {
                 DYLiveModel.log("DDMSGVIDEO detail fail \(id): \(error.localizedDescription)")
                 guard !Task.isCancelled, navigation.chatID == chatID else { return }
@@ -1087,6 +1095,7 @@ struct DYMessagesScreen: View {
             } else if let row = selectedChat {
                 DYNativeChatView(model: nativeChat, row: row, topInset: 24, bottomInset: 12,
                     onVideo: { id in openSharedVideo(id) },
+                    onVideoSeen: { id, on in DYSharedWorks.shared.seen(id, on, bridge: bridge) },
                     onPhoto: { urls, i in photo = DYPhotoViewerTarget(urls: urls, start: i) },
                     onPhotoData: { img in
                         if let d = img.jpegData(compressionQuality: 0.95) {

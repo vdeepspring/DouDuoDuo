@@ -11,6 +11,78 @@ struct DYMessagePlay: Identifiable {
     var start: Int = 0
 }
 
+/// 私信里分享视频的资料和开头。点下去就滑，资料在路上；停在屏幕上的几条在 Wi-Fi 下提前备好
+@MainActor final class DYSharedWorks {
+    static let shared = DYSharedWorks()
+    /// 播放地址会过期，隔久了重新要
+    private static let keep: TimeInterval = 600
+    /// 一屏最多备这么多条，资料一条一条要，不成批打接口
+    private static let limit = 3
+    private var ready: [String: (item: DYAweme, at: Date)] = [:]
+    private var running: [String: Task<DYAweme, Error>] = [:]
+    private var visible: [String] = []
+    private var warming: Task<Void, Never>?
+    private let warmer = DYWorkWarmer()
+
+    func cached(_ id: String) -> DYAweme? {
+        guard let hit = ready[id], Date().timeIntervalSince(hit.at) < Self.keep else { return nil }
+        return hit.item
+    }
+
+    /// 同一条正在要时等同一份，不重复请求
+    func detail(_ id: String, bridge: DouyinBridge) async throws -> DYAweme {
+        if let hit = cached(id) { return hit }
+        if let task = running[id] { return try await task.value }
+        let task = Task { try await bridge.awemeDetail(id) }
+        running[id] = task
+        defer { running[id] = nil }
+        let item = try await task.value
+        if ready.count > 60 { ready = ready.filter { Date().timeIntervalSince($0.value.at) < Self.keep } }
+        ready[id] = (item, Date())
+        return item
+    }
+
+    /// 点开：别的先停，资料一到就开始下，不等播放页搭好
+    func open(_ id: String, bridge: DouyinBridge) {
+        stop()
+        if let item = cached(id) { warmer.open(item); return }
+        Task { if let item = try? await detail(id, bridge: bridge) { warmer.open(item) } }
+    }
+
+    func state(_ id: String) -> String { cached(id).map(DYWorkWarmer.state) ?? "-" }
+
+    /// 卡片进出屏幕。停稳半秒再备，滑过去的不要
+    func seen(_ id: String, _ on: Bool, bridge: DouyinBridge) {
+        visible.removeAll { $0 == id }
+        if on { visible.append(id) }
+        warming?.cancel()
+        guard !visible.isEmpty, !DYNetPath.shared.cellular else { return }
+        let ids = Array(visible.suffix(Self.limit))
+        warming = Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            var items: [DYAweme] = []
+            for id in ids {
+                guard !Task.isCancelled else { return }
+                if let item = try? await detail(id, bridge: bridge) { items.append(item) }
+            }
+            guard !Task.isCancelled, !items.isEmpty else { return }
+            warmer.warm(items)
+        }
+    }
+
+    func stop() { warming?.cancel(); warming = nil; warmer.stop() }
+}
+
+private struct DYLateSpinner: View {
+    @State private var shown = false
+    var body: some View {
+        ProgressView().tint(.white).opacity(shown ? 1 : 0)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .allowsHitTesting(false)
+            .task { try? await Task.sleep(for: .milliseconds(800)); shown = !Task.isCancelled }
+    }
+}
+
 struct DYChatWorkPlayer: View {
     let bridge: DouyinBridge
     let play: DYMessagePlay
@@ -35,6 +107,11 @@ struct DYChatWorkPlayer: View {
             DYListPlayer(bridge: bridge, title: "聊天视频", playback: playback,
                          loadOlder: { await loadOlderCards() },
                          onAuthor: { _ in }, hardStopOnDismiss: true, presentsAuthor: true, onClose: onClose)
+            // 资料半秒还没到才出转圈，平时一闪而过反而碍眼
+            if let id = playback.currentID, !failed.contains(id),
+               let item = playback.items.first(where: { $0.id == id }), item.play == nil, item.images.isEmpty {
+                DYLateSpinner().id(id)
+            }
             // 解析不出来的那条是一片黑，提示一直留着，不是闪两秒就没
             if let id = playback.currentID, failed.contains(id) {
                 Label("视频不可用", systemImage: "video.slash")
@@ -54,7 +131,15 @@ struct DYChatWorkPlayer: View {
                 resolveAround(new)
             }
         }
-        .onAppear { if let id = playback.currentID { resolveAround(id) } }
+        .task {
+            guard let id = playback.currentID else { return }
+            // 滑入的 0.4 秒里不换列表内容：换一次整页重算，动画会顿。资料先要着，前后两条等滑完再说
+            async let slid: Void = Task.sleep(for: .milliseconds(450))
+            _ = try? await DYSharedWorks.shared.detail(id, bridge: bridge)
+            try? await slid
+            guard !Task.isCancelled else { return }
+            resolveAround(playback.currentID ?? id)
+        }
     }
 
     @MainActor private func resolveAround(_ id: String) {
@@ -69,8 +154,15 @@ struct DYChatWorkPlayer: View {
         resolved.insert(id)
         Task {
             do {
-                let item = try await bridge.awemeDetail(id)
-                if let i = playback.items.firstIndex(where: { $0.id == id }) { playback.items[i] = item }
+                let item = try await DYSharedWorks.shared.detail(id, bridge: bridge)
+                // 不带动画：卡片上的宽高跟真视频差一点时，画面会先大后小缩一下
+                var still = Transaction(animation: nil)
+                still.disablesAnimations = true
+                withTransaction(still) {
+                    guard let i = playback.items.firstIndex(where: { $0.id == id }) else { return }
+                    playback.items[i] = item
+                    if item.id != id, playback.currentID == id { playback.currentID = item.id }   // 只有假会话的编号会对不上
+                }
             } catch {
                 resolved.remove(id)
                 failed.insert(id)

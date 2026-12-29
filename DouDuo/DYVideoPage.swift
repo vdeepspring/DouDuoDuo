@@ -265,6 +265,8 @@ struct DYUpstreamVideoPage: View {
                 }
             } else if usesOfflineFile {
                 ContentUnavailableView("这个离线视频已移除", systemImage: "airplane")
+            } else if item.play == nil, item.images.isEmpty {
+                Color.black   // 私信里点开、资料还没到：是视频还是图文都不知道，先黑着
             } else {
                 // 图集也要有背景音乐（原来只翻图、没声音）
                 DYImageGallery(images: item.images,
@@ -567,20 +569,23 @@ struct DYUpstreamVideoPage: View {
 
     /// 概念简洁首页的按钮列：不放头像（左下作者区已有），只有实心图标。尺寸同概念模式，由外壳按屏幕高度给（矮屏自动收）。
     /// 分享键就是转发（弹对话框）；不感兴趣 / 倍速 / 稍后再看等在导航胶囊的「更多」里。
+    /// 私信里点开的视频，资料晚一步才到：先空着，不写 0
+    private func count(_ n: Int) -> String { item.play == nil && item.images.isEmpty && n == 0 ? " " : DYFormat.count(n) }
+
     private func conceptColumn(_ fg: Color) -> some View {
         let l = conceptRailLayout
         return VStack(spacing: l.spacing) {
-            DYConceptRailButton(icon: DYSideColumn.icon("heart", "heart", on: liked), text: DYFormat.count(item.stats.digg + (liked ? 1 : 0)),
+            DYConceptRailButton(icon: DYSideColumn.icon("heart", "heart", on: liked), text: count(item.stats.digg + (liked ? 1 : 0)),
                                 tint: liked ? theme.status.danger.color(for: scheme) : fg, id: "douyin.like", name: "点赞",
                                 scale: l.glyph, number: l.number, blocksTap: { boost.blocksTap }, action: likeWithHUD)
-            DYConceptRailButton(icon: DYSideColumn.icon("ellipsis.bubble", "comment"), text: DYFormat.count(item.stats.comment), tint: fg,
+            DYConceptRailButton(icon: DYSideColumn.icon("ellipsis.bubble", "comment"), text: count(item.stats.comment), tint: fg,
                                 id: "douyin.comments", name: "评论", scale: l.glyph, number: l.number,
                                 blocksTap: { boost.blocksTap }, action: onComments)
-            DYConceptRailButton(icon: DYSideColumn.icon("star", "star", on: collected), text: DYFormat.count(item.stats.collect + (collected ? 1 : 0)),
+            DYConceptRailButton(icon: DYSideColumn.icon("star", "star", on: collected), text: count(item.stats.collect + (collected ? 1 : 0)),
                                 tint: collected ? theme.status.warning.color(for: scheme) : fg, id: "douyin.collect", name: "收藏",
                                 scale: l.glyph, number: l.number, blocksTap: { boost.blocksTap }, action: collectWithHUD)
             // 分享键就是转发：弹系统卡片（好友 / 复制链接 / 下载 / 更多分享）
-            DYConceptRailButton(icon: DYSideColumn.icon("arrowshape.turn.up.right", "share", on: showForward), text: DYFormat.count(item.stats.share), tint: fg,
+            DYConceptRailButton(icon: DYSideColumn.icon("arrowshape.turn.up.right", "share", on: showForward), text: count(item.stats.share), tint: fg,
                                 id: "douyin.share", name: "转发", scale: l.glyph, number: l.number,
                                 blocksTap: { boost.blocksTap }) {
                 DYLiveModel.log("DDFORWARD share tap ")
@@ -602,14 +607,14 @@ struct DYUpstreamVideoPage: View {
 
     private func railSlots(_ fg: Color) -> [DYRailSlot] {
         var out = [
-            DYRailSlot(id: "douyin.like", icon: liked ? "heart.fill" : "heart", text: DYFormat.count(item.stats.digg + (liked ? 1 : 0)),
+            DYRailSlot(id: "douyin.like", icon: liked ? "heart.fill" : "heart", text: count(item.stats.digg + (liked ? 1 : 0)),
                        tint: liked ? theme.status.danger.color(for: scheme) : fg, action: onLike),
-            DYRailSlot(id: "douyin.comments", icon: "ellipsis.bubble", text: DYFormat.count(item.stats.comment), tint: fg, action: onComments),
-            DYRailSlot(id: "douyin.collect", icon: collected ? "star.fill" : "star", text: DYFormat.count(item.stats.collect + (collected ? 1 : 0)),
+            DYRailSlot(id: "douyin.comments", icon: "ellipsis.bubble", text: count(item.stats.comment), tint: fg, action: onComments),
+            DYRailSlot(id: "douyin.collect", icon: collected ? "star.fill" : "star", text: count(item.stats.collect + (collected ? 1 : 0)),
                        tint: collected ? theme.status.warning.color(for: scheme) : fg, action: onCollect),
         ]
         // 原来的全屏（铺满）键换成转发，铺满收进「更多」；转发弹分享卡片
-        out.append(DYRailSlot(id: "douyin.share", icon: "arrowshape.turn.up.right", text: DYFormat.count(item.stats.share),
+        out.append(DYRailSlot(id: "douyin.share", icon: "arrowshape.turn.up.right", text: count(item.stats.share),
                               tint: fg, label: "转发") {
             DYLiveModel.log("DDFORWARD share tap  bar=rail")
             showForward = true

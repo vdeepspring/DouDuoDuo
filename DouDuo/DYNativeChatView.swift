@@ -280,6 +280,8 @@ struct DYNativeChatView: View {
     let topInset: CGFloat
     let bottomInset: CGFloat
     var onVideo: (String) -> Void
+    /// 分享视频的卡片进出屏幕
+    var onVideoSeen: (String, Bool) -> Void = { _, _ in }
     var onPhoto: ([URL], Int) -> Void
     /// 加密图片解密后的原图（点开看大图用）
     var onPhotoData: (UIImage) -> Void = { _ in }
@@ -487,6 +489,7 @@ struct DYNativeChatView: View {
                     .clipShape(.rect(cornerRadius: 12))
             }
             .buttonStyle(.plain)
+            .onScrollVisibilityChange(threshold: 0.3) { if !id.isEmpty { onVideoSeen(id, $0) } }
             .accessibilityLabel("视频 " + title)
         case .recalled:
             Text("消息已撤回").font(.caption).foregroundStyle(.secondary)

@@ -24,7 +24,9 @@ assert "play: nil" in chat.split("sharedWorkCards")[1], "卡片先做占位，�
 
 assert "var items: [DYAweme] = []" in messages and "var start: Int = 0" in messages
 assert "nativeChat.sharedWorkCards" in messages, "打开时以会话卡片建列表"
-assert "items[i] = item" in messages and "DYMessagePlay(item: item, items: items, start: i)" in messages, "被点的条用完整详情替换并定位"
+tap = messages.split("private func openSharedVideo(_ id: String)")[1].split("openVideoTask = Task")[0]
+assert "DYMessagePlay(item: items[i], items: items, start: i)" in tap and "await" not in tap, "点下去马上滑进去，不等资料"
+assert "works.open(id, bridge: bridge)" in tap and "works.cached(id)" in tap, "资料同时去要；提前备好的直接用"
 assert "if p.items.isEmpty" in messages, "拿不到会话列表时退回单条播放"
 assert "DYChatWorkPlayer(bridge: bridge, play: p, chat: nativeChat, onClose: close)" in messages
 
@@ -32,7 +34,7 @@ player = messages.split("struct DYChatWorkPlayer: View")[1].split("extension DYM
 assert "loadOlder: { await loadOlderCards() }" in player
 assert "hardStopOnDismiss: true" in player, "关闭仍要彻底收声"
 assert "max(0, i - 1)...min(playback.items.count - 1, i + 1)" in player, "预取相邻 ±1 条详情"
-assert "bridge.awemeDetail(id)" in player and "playback.items[i] = item" in player, "解析成功后替换占位"
+assert "DYSharedWorks.shared.detail(id, bridge: bridge)" in player and "playback.items[i] = item" in player, "解析成功后替换占位"
 assert "failed.insert(id)" in player and "视频不可用" in player, "失效视频提示且不卡死滑动"
 assert "await chat.loadOlder()" in player and "!known.contains($0.id)" in player, "翻旧页只返回新增的更旧卡片"
 assert "onChange(of: playback.currentID)" in player
