@@ -126,6 +126,10 @@ final class VLCPlayerController: NSObject, VLCMediaPlayerDelegate, ObservableObj
     private var pendingStartEpoch: Int?
     /// 当前 play 属于哪一次换流。短视频直接 play 时为空，迟到的 stopped 不会重开它。
     private var pendingOwned: VLCReplacement?
+    /// 直播 FLV 的数据由它喂。换掉或清空时旧的立刻断开，VLC 不会卡在等数据里
+    private var liveInput: DYLiveInput? { didSet { if oldValue !== liveInput { oldValue?.cancel() } } }
+    /// 收到过多少字节（自己喂的看自己收的，VLC 自己连的问 VLC）
+    var inputBytes: Int64 { liveInput?.received ?? Int64(mediaPlayer.media?.statistics.readBytes ?? 0) }
 
     /// 控制器被释放（例如离开推荐页时推荐直播卡整页销毁）时，VLCMediaPlayer 的析构会同步 join 解码/音频线程；
     /// 音频输出 flush 卡住时这一下永远不返回——放在主线程就是整个 App 卡死，10 秒后被系统看门狗杀掉
@@ -133,6 +137,7 @@ final class VLCPlayerController: NSObject, VLCMediaPlayerDelegate, ObservableObj
     deinit {
         // ⚠️ activePlayer 里还有一份强引用：不先清掉，控制器的成员在 deinit 之后（主线程）才释放，
         // 后台那份先放完时，最后一次释放就落在 activePlayer 上 → 主线程 libvlc_media_player_destroy 卡死
+        liveInput?.cancel()
         activePlayer.suspendAcceptance()
         let release = VLCPlayerRelease()
         release.player = mediaPlayer
@@ -193,6 +198,7 @@ final class VLCPlayerController: NSObject, VLCMediaPlayerDelegate, ObservableObj
             return
         }
         stopInFlight = true
+        liveInput = nil
         mediaPlayer.stop()
         let epoch = callbackEpoch.current
         let limit = DYLivePlaybackGate.stopCompletionLimit
@@ -301,7 +307,9 @@ final class VLCPlayerController: NSObject, VLCMediaPlayerDelegate, ObservableObj
         // 这次启动只认自己的 epoch 和换流 token，不靠 isPlaying 还保持为 true。
         let deferStart = autoplay && [.stopped, .ended, .error].contains(mediaPlayer.state)
         if deferStart { pendingStartEpoch = epoch }
-        let media = VLCMedia(url: url)
+        let input = DYLiveInput.make(url, headers: headers)
+        let media = input.map { VLCMedia(stream: $0) } ?? VLCMedia(url: url)
+        liveInput = input
         // 抖音 CDN 不带浏览器 UA + Referer 会 403
         if let ua = headers["User-Agent"] { media.addOption(":http-user-agent=\(ua)") }
         if let ref = headers["Referer"] { media.addOption(":http-referrer=\(ref)") }
@@ -473,6 +481,7 @@ final class VLCPlayerController: NSObject, VLCMediaPlayerDelegate, ObservableObj
         pendingURL = nil
         pendingAutoplay = false
         isPlaying = false
+        liveInput = nil
         let idle = mediaPlayer.media == nil || [.stopped, .ended].contains(mediaPlayer.state)
         if idle {
             stopInFlight = false

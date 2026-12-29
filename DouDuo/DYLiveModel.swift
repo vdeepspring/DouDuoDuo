@@ -812,13 +812,13 @@ final class DYLiveModel: ObservableObject {
     }
 
     private func captureBackgroundInput() {
-        inputReadAtBackground = Int64(vlc.mediaPlayer.media?.statistics.readBytes ?? 0)
+        inputReadAtBackground = vlc.inputBytes
     }
 
     /// 只看输入模块的 readBytes。demux 字节增加只表示在消化已经读入的缓冲。
     private func inputAdvancedSinceBackground() -> Bool {
-        guard let media = vlc.mediaPlayer.media else { return false }
-        return Int64(media.statistics.readBytes) > inputReadAtBackground
+        guard vlc.mediaPlayer.media != nil else { return false }
+        return vlc.inputBytes > inputReadAtBackground
     }
 
     /// 音轨对象可能晚于进后台才出现。进度回调上把后台静音再写一次。
@@ -1000,7 +1000,7 @@ final class DYLiveModel: ObservableObject {
         guard DYLivePlaybackGate.acceptEvent(currentGeneration: streamGeneration, eventGeneration: generation, ownerRoomID: loadedRoom, eventRoomID: loadedRoom),
               liveCanProgress else { return }
         retryTask?.cancel()
-        Self.log("DDLIVE_FALLBACK reason=\(reason) remaining=\(sources.count)")
+        Self.log("DDLIVE_FALLBACK reason=\(reason) remaining=\(sources.count) got=\(vlc.inputBytes / 1024)KB state=\(vlc.mediaPlayer.state.rawValue)")
         if !sources.isEmpty { sources.removeFirst() }
         guard !sources.isEmpty else {
             playbackError = "直播连接失败，请重试或上滑换台"; ready = false; vlc.stop(); return
