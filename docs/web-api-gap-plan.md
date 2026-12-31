@@ -2,7 +2,8 @@
 
 > 分支：`feat/web-api-gap`（从 `main` 622e7d9 拉出）｜日期：2026-11-17
 > 依据：2026-11-17 重新抓取的抖音 PC web bundle，共 918 个 JS：14 个页面首屏加载的 518 个，加上主站的懒加载 chunk 400 个。搜索站、直播站的懒加载 chunk 没有补抓。
-> **本文所有参数都来自 bundle 源码，没有任何一条在登录态下实测过。** 每一项落地前必须先过第 0 步的探针。
+> **本文所有参数都来自 bundle 源码。** 写成时没有一条在登录态下实测过；后来实测过的见 0.1、0.2 和 1.1，其余仍按未实测看待。每一项落地前必须先过第 0 步的探针。
+> 2026-12-25 对照代码更新了 1.3 和第 2 到 6 节的完成情况。「已写」只表示代码里有、界面点得到，不等于真机验证过。
 
 ---
 
@@ -100,7 +101,9 @@
 
 ### 1.3 顺带发现的问题
 
-`publishJS` 调用 `req('POST', path, body, { 'x-secsdk-csrf-token': 'DOWNGRADE' })`，但 `req` 的定义（`DouyinFeedView.swift:871`）只收三个参数，第四个参数被丢掉，**这个头实际上从来没发出去过**。现在发评论能成功，说明没有它也行；是补上还是删掉注释，需要在探针里对比一次再定，不要顺手改。
+**已修（2026-11-18，`b4c5c45`）。** `req`（`DouyinFeedView.swift` 的 `requestJS`）现在收第四个参数 `headers`，会逐个 `setRequestHeader`，`publishJS` 传的 `x-secsdk-csrf-token: DOWNGRADE` 能带上；原生引擎里的 `req`（`DYNativeJS.swift`）同样支持。
+
+当时的问题：`req` 只收三个参数，第四个参数被丢掉，这个头从来没发出去过，而评论照样能发成功。带与不带这个头的对比没有找到记录，不能说它是必需的。
 
 ---
 
@@ -109,7 +112,7 @@
 全部是写接口：统一先 `ensureWriteReady()`，只发一次不重试，抖音回执确认了才改界面。
 被拦时抖音常回 HTTP 200 + 空内容，所以**没有 `status_code` 一律判失败**（`DouyinBridge.manageResult`）。
 
-### 2.1 已写（2026-11-17；本地测试通过，**还没在真机上点过**）
+### 2.1 已写（2026-11-17；本地测试通过，**没有找到逐项真机验证的记录**）
 
 | 功能 | 接口（`/aweme/v1/web/`） | 请求 | 入口 |
 | --- | --- | --- | --- |
@@ -119,36 +122,49 @@
 | 拉黑 / 解除拉黑 | `POST user/block/` | 表单 body：`user_id`、`sec_user_id`、`block_type`（1 / 0）、`source=0`；回执 `block_status` 要和想要的一致才算成 | 作者页右上角「…」，要确认；自己的主页和未登录时不显示 |
 | 移除粉丝 | `POST remove/follower/` | `sec_user_id` 放地址里，没有 body | 「我的 → 粉丝」长按某一行，要确认 |
 | 删除评论 | `POST comment/delete` | `cid`、`channel_id=0`、`app_name=aweme` 放地址里 | 评论面板长按，要确认；只有自己发的评论、或自己作品下的评论才有这一项 |
-| 删除聊天里的一条消息 | 不直连接口 | 让抖音网页自己的操作条去删（见下） | 聊天里长按消息气泡，要确认 |
+| 删除聊天里的一条消息 | 原生聊天走 `imapi` 的 `/v1/message/delete`；网页聊天不直连接口 | 原生：会话信息 + 消息 ID，经签名页发出；网页：让抖音网页自己的操作条去删（见下） | 聊天里长按消息气泡 |
 
 JSON body 不需要改 `req`：网页版自己也是把 `JSON.stringify(...)` 的字符串放在表单类型的请求里发的，现有 `req` 原样发 body 就对得上。
 
-删除聊天消息的做法和会话的置顶 / 删除一致（`DYChatWebBridge`）：长按气泡时页面脚本给它打记号并通知 App；
+现在聊天记录默认由 App 原生显示，删除走 `DYNativeIM.deleteMessage`，只从自己这边删，服务端确认后才从界面移除。下面是网页聊天的做法，代码仍保留。
+
+网页聊天里删除消息用 `DYChatWebBridge`：长按气泡时页面脚本给它打记号并通知 App；
 确认后在这条气泡上触发网页的右键菜单，点菜单里新出现的「删除」，再等这条消息从页面上消失。
 找不到「删除」、或点完消息还在，都报失败，不当成功。
 
-代码：`DouDuo/DouyinBridge+Manage.swift`、`DouDuo/DYChatMessageBridge.swift`；测试 `scripts/test_manage_actions.js`。
+代码：`DouDuo/DouyinBridge+Manage.swift`、`DouDuo/DYChatMessageBridge.swift`、`DouDuo/DYNativeIM.swift`；测试 `scripts/test_manage_actions.js`（不覆盖原生删除消息）。
 
 ### 2.2 还没验证的地方
 
-- 七项都只跑过本地假环境的测试，**没有对抖音真发过请求**（清空历史、拉黑、移除粉丝不可逆或影响别人，要本人在手机上点）。
-- 删除聊天消息依赖网页聊天页的结构（气泡 `data-e2e="msg-item-content"`、右键出操作条、条上有文字正好是「删除」的按钮），
+- 写成时七项都只跑过本地假环境的测试，**没有对抖音真发过请求**（清空历史、拉黑、移除粉丝不可逆或影响别人，要本人在手机上点）。之后随 v1.6.0 发布，仓库里没有逐项真机验证的记录。
+- 原生删除聊天消息：`DYNativeSwitchScreen.swift` 的注释写着原生开关「全部验证过」，但没有这一项的具体记录。
+- 网页聊天里删除消息依赖网页聊天页的结构（气泡 `data-e2e="msg-item-content"`、右键出操作条、条上有文字正好是「删除」的按钮），
   这些是从网页脚本里读出来的，没在登录后的真实页面上看过。长按会不会和网页自带的长按 / 选字冲突也没试。
-- 删除的是「我这边」的消息还是双方的，取决于网页版那个「删除」本身；撤回（网页版有时限，对方那边也会消失）没有做。
+- 网页聊天里删除的是「我这边」的消息还是双方的，取决于网页版那个「删除」本身；撤回（网页版有时限，对方那边也会消失）没有做。
 - 评论的 `sec_uid` 字段若某些评论里缺失，那条评论就不会出现「删除」。
 
-### 2.3 还没做
+### 2.3 后来补上的（2026-11-22，`c86efa0`）
+
+| 功能 | 接口 | 请求 | 入口 |
+| --- | --- | --- | --- |
+| 通过关注请求 | `POST commit/follow/request/approve/` | 表单 body：`from_user_id` | 通知页关注请求下的「通过」 |
+| 拒绝关注请求 | `POST notice/del/` | 表单 body：`action_type=1`、`notice_id_str` | 同一处的「拒绝」 |
+| 删除通知 | `POST notice/del/` | 表单 body：`action_type`、`notice_id_str` | 通知页左滑或长按 |
+
+代码在 `DouyinBridge+Library.swift` 和 `DouyinMessages.swift`，请求形状由 `scripts/test_library_actions.js` 盯着。**没有真机验证**：v1.7.1 发布说明写明这些写操作还没用真实账号逐项点过，之后也没找到补验的记录。
+
+### 2.4 还没做
 
 | 功能 | 接口 | 参数 | 落点 |
 | --- | --- | --- | --- |
-| 通过关注请求 | `POST commit/follow/request/approve` | `from_user_id` | 通知页 |
-| 删除通知 | `POST notice/del` | `{action_type, notice_id_str}` | 通知页左滑 |
 | 弹幕点赞 | `GET danmaku/digg` | `danmaku_id`, `aweme_id`, `action_type` | 弹幕长按 |
 | 撤回聊天消息 | 网页操作条的「撤回」 | — | 聊天长按菜单 |
 
 ---
 
-## 3. 新页面：App 里完全没有的功能
+## 3. 新页面：当时 App 里完全没有的功能
+
+下表是当时的计划，现在的完成情况见 3.1。
 
 按「用户点得到」的顺序排。每一项都是：桥接方法 + 列表页 + 入口。列表页尽量复用现有的作品网格和 `DYAweme` 解析。
 
@@ -164,7 +180,23 @@ JSON body 不需要改 `req`：网页版自己也是把 `JSON.stringify(...)` �
 | 8 | 谁看过我 | `POST view/user/visited/list` | `{cursor, count=20}` | 「我的」 |
 | 9 | 朋友动态流 | `familiar/feed` | `pull_type`, `cursor`, `level` | 「朋友」页签（需先确认要不要这个页签） |
 
-`aweme/related` 在 2026-11-09 无登录测试时返回 200 空 body，登录态下是否有数据是第 0 步要回答的头一个问题。
+`aweme/related` 在 2026-11-09 无登录测试时返回 200 空 body，登录态下是否有数据是第 0 步要回答的头一个问题。已有答案：带对参数后，未登录和登录都有 10 条（见 0.1、0.2）。
+
+### 3.1 完成情况（2026-12-25 对照代码）
+
+| 顺序 | 功能 | 代码 | 实测 |
+| --- | --- | --- | --- |
+| 1 | 合集 | **部分**：「我的 → 收藏 → 合集」有列表、合集内视频、批量取消收藏，列表用 `mix/listcollection`。视频简介下的合集条、作者页「合集」页签没做；`mixCollectJS` 没有地方调用 | 0.2 里 `mix/aweme` 返回空列表，之后没找到复测记录，合集内视频能不能出来不确定 |
+| 2 | 话题页 | **没做**：点 `#话题` 仍跳搜索 | 接口登录后通（0.2） |
+| 3 | 同款音乐 | **没做**：`music/aweme` 被风控拦，视频页因此不放音乐行。另做了「我的 → 收藏 → 音乐」，能看列表、取消收藏 | `music/listcollection` 没找到实测记录 |
+| 4 | 相关推荐 | **没有这个页面**。`related/recommend` 用来给推荐流补图文（`DYFeedGallery`）；`aweme/related` 只在探针里 | 两个接口都通（0.2） |
+| 5 | 收藏夹分组 | **已写**：列表、夹内视频、新建、改名、私密、删除、把视频放进收藏夹 | 两个读接口登录后通（0.2）；写操作没有真机验证 |
+| 6 | 热点对应视频 | **没做**：点热榜仍走搜索，`hot/search/video/list` 只在探针里 | 接口通，但要 6 条只回 1 条 |
+| 7 | 短剧 | **部分**：「我的 → 收藏 → 短剧」有列表、剧集视频、批量取消收藏，用 `series/collections`、`series/aweme`。视频上的短剧条和 `series/detail` 没做 | 没找到实测记录 |
+| 8 | 谁看过我 | **没做**，只在探针里 | `status_code` 5，原因未查 |
+| 9 | 朋友动态流 | **没做**，只在探针里 | 接口登录后通（0.2） |
+
+代码在 `DouyinBridge+Library.swift` 和 `DYLibraryScreens.swift`。「写操作没有真机验证」的依据是 v1.7.1 发布说明，之后没找到补验的记录。
 
 ---
 
@@ -174,14 +206,16 @@ JSON body 不需要改 `req`：网页版自己也是把 `JSON.stringify(...)` �
 
 直播站的懒加载 chunk 还没补抓（缺 315 个），这一组的参数没有核对，等前三步做完再单独查。
 
+后来只接了点赞：直播间双击时，默认由后台官网直播间的点赞入口发出（`DouyinLiveChat.swift` 的 `likeViaWeb`）。代码注释写明原生直连点赞会作废登录，不要改回直连。其余几项没接。
+
 ---
 
 ## 5. 不做
 
 - 连麦、送礼支付、钱包、抽奖、红包。
-- 发布作品、视频上传。
+- 发布作品、视频上传。后来在「我的」里内嵌了抖音创作者中心的上传页（`DYUploadScreen.swift`），仍不直连上传接口。
 - passport 登录相关接口：登录态继续共用网页的。
-- 私信直连 `imapi.douyin.com`：bundle 里只有 `/v1/message/send` 和 `/v1/user/webid` 两条明文路径，收消息不是普通 HTTP 接口，维持现在读网页状态的做法。
+- 私信直连 `imapi.douyin.com`：bundle 里只有 `/v1/message/send` 和 `/v1/user/webid` 两条明文路径，收消息不是普通 HTTP 接口，维持现在读网页状态的做法。后来会话列表和聊天记录改为原生读 `imapi`（`DYNativeIM.swift`）；发文字仍走网页输入框，原生直发会作废登录。
 - 搜索翻页相关（`general/search/stream`、`discover/search`、`live/search`）：大概率和现有搜索一样被安全 SDK 拦，放到最后单独试。
 
 ---
@@ -199,3 +233,5 @@ JSON body 不需要改 `req`：网页版自己也是把 `JSON.stringify(...)` �
 7. `docs(接口)`：重写 `docs/api-inventory.md`（现在只扫了 43 个 bundle、只看 `/aweme/v1/`，`familiar/atlist` 已接入却仍列在未接入）。
 
 第 1 步的探针结果决定后面哪些做、哪些砍，所以 2 之后的顺序可能调整。
+
+2026-12-25 的进度：1 到 5 已提交；6 只做了一部分，见 3.1；7 没做完，`docs/api-inventory.md` 的已接入数量和未接入列表仍是旧的。
