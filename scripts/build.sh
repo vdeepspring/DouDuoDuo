@@ -50,6 +50,19 @@ run() {  # run <源码目录> <xcodebuild 参数…>
   fi
 }
 
+# xcodebuild test 结束后会把 DTServiceHub（Xcode 的调试服务）留在后台，只清这次新冒出来的
+hubs() { pgrep -x -U "$(id -u)" DTServiceHub || true; }
+clean_hubs() {
+  # Instruments / xctrace 也用它，正在用就不碰
+  if pgrep -x 'Instruments|xctrace' >/dev/null; then return 0; fi
+  local pid
+  sleep 2
+  for pid in $(hubs); do
+    case " $HUBS_BEFORE " in *" $pid "*) continue ;; esac
+    if kill "$pid" 2>/dev/null; then echo "已清掉测试留下的 DTServiceHub（$pid）" >&2; fi
+  done
+}
+
 case "$mode" in
   sim|sim-release)
     config=Debug; [ "$mode" = sim ] || config=Release
@@ -63,6 +76,8 @@ case "$mode" in
     [ $# -ge 2 ] || usage
     scheme=$1 udid=$2; shift 2
     link_vendor "$SRC"
+    HUBS_BEFORE=$(hubs | tr '\n' ' ')
+    trap clean_hubs EXIT  # 测试失败也要清
     run "$SRC" -scheme "$scheme" -destination "id=$udid" -derivedDataPath "$OUT/dd" \
       CODE_SIGNING_ALLOWED=NO "$@" test
     grep -E 'Executed [0-9]+ test' "$LOG" | tail -1 ;;
